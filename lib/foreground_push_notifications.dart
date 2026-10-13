@@ -14,22 +14,68 @@ typedef MeSendNotificationOpenHandler =
     void Function(Map<String, dynamic> payload);
 
 MeSendNotificationOpenHandler? _meSendNotificationOpenHandler;
+Map<String, dynamic>? _pendingNotificationOpen;
 
 /// Internal hook used by the SDK core to consume opened-notification payloads.
 void setMeSendNotificationOpenHandler(MeSendNotificationOpenHandler? handler) {
   _meSendNotificationOpenHandler = handler;
+  final pending = _pendingNotificationOpen;
+  if (handler != null && pending != null) {
+    _pendingNotificationOpen = null;
+    handler(pending);
+  }
 }
 
 void _dispatchNotificationOpen(RemoteMessage message) {
+  _dispatchOpenedPayload(
+    Map<String, dynamic>.from(message.data),
+    link: message.notification?.android?.link,
+  );
+}
+
+void _dispatchOpenedPayload(Map<String, dynamic> data, {String? link}) {
+  final payload = Map<String, dynamic>.from(data);
+  final trimmedLink = link?.trim() ?? '';
+  if (trimmedLink.isNotEmpty && !_payloadHasReferrerLink(payload)) {
+    payload['link'] = trimmedLink;
+  }
+  if (!_payloadHasSourceType(payload)) {
+    payload['sourceType'] = 'notification';
+  }
   final handler = _meSendNotificationOpenHandler;
   if (handler == null) {
+    _pendingNotificationOpen = payload;
     return;
   }
-  handler({
-    ...message.data,
-    if (message.messageId != null) 'messageId': message.messageId,
-    'referrer_type': 'notification',
-  });
+  handler(payload);
+}
+
+bool _payloadHasSourceType(Map<String, dynamic> payload) {
+  for (final key in ['sourceType', 'source_type', 'referrer_type']) {
+    final value = payload[key]?.toString().trim() ?? '';
+    if (value.isNotEmpty) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _payloadHasReferrerLink(Map<String, dynamic> payload) {
+  for (final key in [
+    'deeplink',
+    'deep_link',
+    'deepLink',
+    'link',
+    'notification_url',
+    'notificationUrl',
+    'url',
+  ]) {
+    final value = payload[key]?.toString().trim() ?? '';
+    if (value.contains('://')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 typedef MeSendNotificationActionHandler =
@@ -495,6 +541,20 @@ class MeSendPushNotificationDisplay {
 
     if (background) {
       _backgroundTrayReady = true;
+      return;
+    }
+
+    try {
+      final launch = await _plugin.getNotificationAppLaunchDetails();
+      final response = launch?.notificationResponse;
+      if (launch?.didNotificationLaunchApp == true && response != null) {
+        _onNotificationResponse(response);
+      }
+    } catch (error) {
+      meherySenderLog(
+        'launch notification details skipped: $error',
+        tag: 'Push',
+      );
     }
   }
 
@@ -611,10 +671,11 @@ class MeSendPushNotificationDisplay {
 
   /// Routes tray CTA button taps to the handler registered by the SDK core.
   ///
-  /// Body taps are left to the existing FCM `onMessageOpenedApp` flow.
+  /// Body taps attribute `app_open`. Action buttons keep the CTA path.
   static void _onNotificationResponse(NotificationResponse response) {
     final actionId = response.actionId;
     if (actionId == null || actionId.isEmpty) {
+      _dispatchOpenedPayload(_decodeResponsePayload(response.payload));
       return;
     }
 

@@ -8,17 +8,17 @@ mixin PushappCoreMixin on PushappBase {
   static const Duration _customerProfileMinSyncInterval =
       Duration(hours: 6);
   static const Duration _appOpenDebounceDuration = Duration(seconds: 2);
-  static const int _networkRetryMaxAttempts = 5;
+  static const int _networkRetryMaxAttempts = 3;
   static const Duration _networkRetryBaseDelay = Duration(seconds: 2);
 
   bool _isCustomerProfileSyncInFlight = false;
   Timer? _pendingAppOpenTimer;
   bool _appOpenSentInSession = false;
   Map<String, dynamic>? _pendingEventReferrer;
-  bool _appWasInBackground = false;
-  bool _lifecycleObserverAttached = false;
-  DateTime? _lastSessionEventAt;
-  _MeSendLifecycleObserver? _lifecycleObserver;
+  String? _lastReferrerKey;
+  DateTime? _lastReferrerAt;
+  static const Duration _referrerDedupeWindow = Duration(seconds: 3);
+  static const _prefFcmTokenKey = 'mesend_fcm_token';
 
 Future<void> track(Map<String, dynamic> event) async {
     if (!_ensureDeviceRegistered('track')) {
@@ -98,10 +98,7 @@ Future<void> track(Map<String, dynamic> event) async {
 
     try {
       if (Platform.isAndroid) {
-        var token = fcmToken?.trim();
-        if (token == null || token.isEmpty) {
-          token = lastToken?.trim();
-        }
+        final token = fcmToken?.trim();
         if (token == null || token.isEmpty) {
           await _failDeviceRegistration('fcmToken is required on Android.');
           if (meherySenderStrictRegistrationMode) {
@@ -110,19 +107,23 @@ Future<void> track(Map<String, dynamic> event) async {
           return false;
         }
 
-        final androidToken = token;
         if (!_deviceRegistered) {
+          await prefs.setString('device_token', token);
           await _runWithRetry(
-            () => sendTokenToServer('android', androidToken),
+            () => sendTokenToServer('android', token),
             label: 'device_register',
           );
-          await prefs.setString('device_token', androidToken);
-        } else if (userId.isNotEmpty) {
-          sdkPrint('User already logged in: $userId');
-          _setupSocket(userId);
-          if (lastToken != androidToken) {
-            await updateDeviceToken(androidToken);
-            await prefs.setString('device_token', androidToken);
+        } else {
+          if (userId.isNotEmpty) {
+            sdkPrint('User already logged in: $userId');
+            _setupSocket(userId);
+          }
+          if (meSendShouldUploadRotatedToken(
+            storedToken: lastToken,
+            nextToken: token,
+          )) {
+            await updateDeviceToken(token);
+            await prefs.setString('device_token', token);
           }
         }
       } else if (Platform.isIOS) {
@@ -137,18 +138,32 @@ Future<void> track(Map<String, dynamic> event) async {
 
         final fcm = fcmToken?.trim();
 
+        final lastFcm = prefs.getString(_prefFcmTokenKey);
         if (!_deviceRegistered) {
+          await prefs.setString('device_token', apns);
+          if (fcm != null && fcm.isNotEmpty) {
+            await prefs.setString(_prefFcmTokenKey, fcm);
+          }
           await _runWithRetry(
             () => sendTokenToServer('ios', apns, fcmToken: fcm),
             label: 'device_register',
           );
-          await prefs.setString('device_token', apns);
-        } else if (userId.isNotEmpty) {
-          sdkPrint('User already logged in: $userId');
-          _setupSocket(userId);
-          if (lastToken != apns) {
+        } else {
+          if (userId.isNotEmpty) {
+            sdkPrint('User already logged in: $userId');
+            _setupSocket(userId);
+          }
+          if (meSendShouldUploadRotatedToken(
+            storedToken: lastToken,
+            nextToken: apns,
+            storedFcmToken: lastFcm,
+            nextFcmToken: fcm,
+          )) {
             await updateDeviceToken(apns, fcmToken: fcm);
             await prefs.setString('device_token', apns);
+            if (fcm != null && fcm.isNotEmpty) {
+              await prefs.setString(_prefFcmTokenKey, fcm);
+            }
           }
         }
       } else {
@@ -161,10 +176,7 @@ Future<void> track(Map<String, dynamic> event) async {
       }
 
       if (_deviceRegistered) {
-        _attachLifecycleObserver();
         _scheduleAppOpen();
-        await _sendAppInstallIfNeeded();
-        await _retryPendingLoginIfNeeded();
       }
       return _deviceRegistered;
     } catch (e) {
@@ -340,22 +352,11 @@ Future<void> track(Map<String, dynamic> event) async {
       sdkPrint("Register ${response.statusCode}");
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final rawBody = response.body.trim();
-        if (rawBody.isNotEmpty) {
-          try {
-            final responseData = jsonDecode(rawBody);
-            sdkPrint(rawBody);
-            await _absorbGuestIdFromRegisterResponse(responseData);
-            await _absorbPIdFromResponse(responseData);
-          } catch (e) {
-            // Registration succeeded; tolerate non-JSON/empty response formats.
-            sdkPrint('Register response parse skipped: $e');
-          }
-        } else {
-          sdkPrint('Register response body empty');
-        }
+        final responseData = jsonDecode(response.body);
+        sdkPrint(response.body);
+        await _absorbGuestIdFromRegisterResponse(responseData);
+        await _absorbPIdFromResponseData(responseData);
         sdkPrint("guest_id: $guestId");
-        sdkPrint("p_id: $pId");
         sdkPrint("Token sent successfully!");
         await _markDeviceRegistered();
       } else {
@@ -379,7 +380,9 @@ Future<void> track(Map<String, dynamic> event) async {
     final url = '$serverUrl/pushapp/api/update/token';
 
     var deviceId = await getDeviceId();
-    final contactId = "${userId}_$deviceId";
+    await _hydrateGuestIdFromStorage();
+    final identity = userId.trim().isNotEmpty ? userId.trim() : guestId.trim();
+    final contactId = "${identity}_$deviceId";
 
     try {
       final requestBody = {
@@ -388,8 +391,9 @@ Future<void> track(Map<String, dynamic> event) async {
         'channel_id': channelId,
       };
 
-      if(fcmToken != null){
-        requestBody['fcm_token'] = fcmToken;
+      final normalizedFcm = fcmToken?.trim();
+      if (normalizedFcm != null && normalizedFcm.isNotEmpty) {
+        requestBody['fcm_token'] = normalizedFcm;
       }
 
       final response = await _meSendHttpPost(
@@ -460,11 +464,6 @@ Future<void> track(Map<String, dynamic> event) async {
     }
   }
 
-  /// Parses register / login JSON for `p_id` and saves it for events and profile updates.
-  Future<void> absorbPIdFromApiJson(Map<String, dynamic> json) async {
-    await _absorbPIdFromResponse(json);
-  }
-
   Future<void> _postDeviceLink({
     required String userId,
     required bool setupSocket,
@@ -507,11 +506,7 @@ Future<void> track(Map<String, dynamic> event) async {
           await setPushSessionId(sid);
           sdkPrint('Push session id saved for geo API');
         }
-        try {
-          await _absorbPIdFromResponse(jsonDecode(response.body));
-        } catch (e) {
-          sdkPrint('p_id parse skipped: $e');
-        }
+        await _absorbPIdFromResponseBody(response.body);
         if (setupSocket) {
           _setupSocket(userId);
         }
@@ -541,6 +536,8 @@ Future<void> track(Map<String, dynamic> event) async {
     if (stored == userId) {
       await prefs.remove('user_id');
       await _clearSessionIdPrefs(prefs);
+    }
+    if (stored == userId || this.userId == userId) {
       await _clearPId();
     }
     if (this.userId == userId) {
@@ -574,9 +571,7 @@ Future<void> track(Map<String, dynamic> event) async {
         'user_id': userId,
         'device_id': deviceId,
       };
-      if (sessionId != null &&
-          sessionId.isNotEmpty &&
-          _isMongoObjectId(sessionId)) {
+      if (sessionId != null && sessionId.isNotEmpty) {
         requestBody['session_id'] = sessionId;
       }
       final response = await _meSendHttpPost(
@@ -636,7 +631,7 @@ Future<void> track(Map<String, dynamic> event) async {
     this.userId = userId;
 
     if (!_deviceRegistered) {
-      await _persistPendingLoginUserId(userId);
+      _pendingLoginUserId = userId;
       sdkPrint(
         'PushApp: login($userId) queued until device registration completes',
       );
@@ -664,29 +659,8 @@ Future<void> track(Map<String, dynamic> event) async {
       );
       await _clearPendingLoginUserId();
     } catch (e) {
-      if (_isSessionObjectIdCastError(e)) {
-        sdkPrint(
-          'device/link session id rejected by server — '
-          'clearing local session_id and retrying once',
-        );
-        await _clearSessionIdPrefs(prefs);
-        try {
-          await _postDeviceLink(
-            userId: userId,
-            setupSocket: !refreshSameUser,
-          );
-          await _clearPendingLoginUserId();
-          return;
-        } catch (retryError) {
-          sdkPrint(
-            'device/link retry after session clear failed: $retryError',
-          );
-        }
-      }
-
-      // iOS still polls as the logged-in user when device/link is slow or
-      // fails. Android used to wipe user_id here, which made contact_id
-      // `_deviceId` and returned empty in-app results.
+      // Keep the new user locally when device/link fails so in-app poll still
+      // uses a real contact id, and retry the link later.
       sdkPrint(
         'device/link failed after retries — keeping $userId for in-app poll: $e',
       );
@@ -695,15 +669,6 @@ Future<void> track(Map<String, dynamic> event) async {
       await _persistPendingLoginUserId(userId);
       _setupSocket(userId);
     }
-  }
-
-  bool _isMongoObjectId(String value) =>
-      RegExp(r'^[a-fA-F0-9]{24}$').hasMatch(value);
-
-  bool _isSessionObjectIdCastError(Object error) {
-    final text = error.toString();
-    return text.contains('SESSION_PUSHAPP') ||
-        text.contains('Cast to ObjectId');
   }
 
 
@@ -918,10 +883,9 @@ Future<void> ping() async {
     await _sendEventNow(eventName, eventData);
   }
 
-  @override
   Future<bool> _sendEventNow(
-    String name,
-    Map<String, dynamic> data,
+    String eventName,
+    Map<String, dynamic> eventData,
   ) async {
     final prefs = await SharedPreferences.getInstance();
     var resolvedUserId = prefs.getString('user_id') ?? '';
@@ -938,7 +902,7 @@ Future<void> ping() async {
     }
 
     if (resolvedUserId.isEmpty) {
-      sdkPrint('PushApp: skipped event $name — no user_id or guest_id');
+      sdkPrint('PushApp: skipped event $eventName — no user_id or guest_id');
       return false;
     }
 
@@ -951,16 +915,14 @@ Future<void> ping() async {
       };
       sdkPrint(requestHeaders.toString());
 
-      final requestBody = <String, dynamic>{
-        'user_id': resolvedUserId,
-        'channel_id': channelId,
-        'event_name': name,
-        'event_data': data,
-      };
       final resolvedPId = await _resolvedPId();
-      if (resolvedPId.isNotEmpty) {
-        requestBody['p_id'] = resolvedPId;
-      }
+      final requestBody = meSendEventRequestBody(
+        userId: resolvedUserId,
+        channelId: channelId,
+        eventName: eventName,
+        eventData: eventData,
+        pId: resolvedPId,
+      );
 
       sdkPrint(jsonEncode(requestBody));
 
@@ -975,11 +937,9 @@ Future<void> ping() async {
         sdkPrint("Event sent successfully!");
         _pollForNotificationData(this.userId);
         return true;
-      } else {
-        sdkPrint("Failed to send event: ${response.body}");
-        return false;
       }
-
+      sdkPrint("Failed to send event: ${response.body}");
+      return false;
     } on DeviceRegistrationPendingException {
       rethrow;
     } catch (e) {
@@ -992,7 +952,6 @@ Future<void> ping() async {
 
   /// Logs out the user and clears local session state for this device.
   Future<void> logout(String userId) async {
-    await _clearPendingLoginUserId();
     if (!_ensureDeviceRegistered('logout')) {
       return;
     }
@@ -1175,56 +1134,54 @@ Future<void> ping() async {
     return headers;
   }
 
-  /// Pass opened notification/deeplink payloads for one-time session attribution.
+  /// Attributes `app_open` from a notification click.
+  ///
+  /// Campaign and message ids are taken from [link] or a link inside [payload]
+  /// first, then from the payload fields. [sourceType] is used when neither
+  /// sets one (`notification` by default).
+  ///
+  /// A click still sends `app_open` when the app is already in the foreground.
   void handleNotificationPayload(
     dynamic payload, {
     String sourceType = 'notification',
+    String? link,
   }) {
     final map = meSendCoerceMap(payload);
-    if (map == null) {
+    final trimmedLink = (link ?? '').trim();
+    if (map == null && trimmedLink.isEmpty) {
       return;
     }
-    final referrer = _extractEventReferrer(map, sourceType: sourceType);
+    final referrer = meSendResolveEventReferrer(
+      channelId: channelId,
+      link: trimmedLink.isEmpty ? null : trimmedLink,
+      payload: map,
+      sourceType: sourceType,
+    );
     _scheduleAppOpen(eventReferrer: referrer, immediate: true);
   }
 
-  void _attachLifecycleObserver() {
-    if (_lifecycleObserverAttached) {
+  /// Attributes `app_open` from any incoming deep link (push, WhatsApp, email,
+  /// SMS, or another channel).
+  ///
+  /// Link query params win. Missing campaign or message ids fall back to
+  /// [payload]. [sourceType] is used only when the link and payload omit it.
+  void handleIncomingLink(
+    String link, {
+    Map<String, dynamic>? payload,
+    String? sourceType,
+  }) {
+    final trimmedLink = link.trim();
+    final map = payload == null || payload.isEmpty ? null : payload;
+    if (trimmedLink.isEmpty && map == null) {
       return;
     }
-    _lifecycleObserverAttached = true;
-    _lifecycleObserver = _MeSendLifecycleObserver(_onAppLifecycleState);
-    WidgetsBinding.instance.addObserver(_lifecycleObserver!);
-  }
-
-  void _onAppLifecycleState(AppLifecycleState state) {
-    switch (state) {
-      case AppLifecycleState.paused:
-      case AppLifecycleState.hidden:
-        _appWasInBackground = true;
-        AppLifecycle.isAppInForeground = false;
-        break;
-      case AppLifecycleState.inactive:
-        AppLifecycle.isAppInForeground = false;
-        break;
-      case AppLifecycleState.resumed:
-        AppLifecycle.isAppInForeground = true;
-        if (_appWasInBackground) {
-          _appWasInBackground = false;
-          _scheduleAppEnter();
-        }
-        break;
-      case AppLifecycleState.detached:
-        break;
-    }
-  }
-
-  bool get _sessionEventRecentlySent {
-    final last = _lastSessionEventAt;
-    if (last == null) {
-      return false;
-    }
-    return DateTime.now().difference(last) < _appOpenDebounceDuration;
+    final referrer = meSendResolveEventReferrer(
+      channelId: channelId,
+      link: trimmedLink.isEmpty ? null : trimmedLink,
+      payload: map,
+      sourceType: sourceType,
+    );
+    _scheduleAppOpen(eventReferrer: referrer, immediate: true);
   }
 
   void _scheduleAppOpen({
@@ -1232,14 +1189,22 @@ Future<void> ping() async {
     bool immediate = false,
   }) {
     if (eventReferrer != null) {
+      final key = _referrerDedupeKey(eventReferrer);
+      final now = DateTime.now();
+      if (_lastReferrerKey == key &&
+          _lastReferrerAt != null &&
+          now.difference(_lastReferrerAt!) < _referrerDedupeWindow) {
+        return;
+      }
+      _lastReferrerKey = key;
+      _lastReferrerAt = now;
       _pendingEventReferrer = eventReferrer;
     }
 
     if (immediate) {
       _pendingAppOpenTimer?.cancel();
       _pendingAppOpenTimer = null;
-      final name = _appOpenSentInSession ? 'app_enter' : 'app_open';
-      unawaited(_emitSessionEvent(name));
+      unawaited(_emitAppOpenEvent());
       return;
     }
 
@@ -1249,28 +1214,15 @@ Future<void> ping() async {
 
     _pendingAppOpenTimer?.cancel();
     _pendingAppOpenTimer = Timer(_appOpenDebounceDuration, () {
-      unawaited(_emitSessionEvent('app_open'));
+      unawaited(_emitAppOpenEvent());
     });
   }
 
-  void _scheduleAppEnter() {
-    if (!_appOpenSentInSession) {
-      _scheduleAppOpen();
-      return;
-    }
-    if (_sessionEventRecentlySent) {
-      return;
-    }
-    unawaited(_emitSessionEvent('app_enter'));
-  }
-
-  Future<void> _emitSessionEvent(String eventName) async {
+  Future<void> _emitAppOpenEvent() async {
     _pendingAppOpenTimer?.cancel();
     _pendingAppOpenTimer = null;
 
-    if (eventName == 'app_open' &&
-        _appOpenSentInSession &&
-        _pendingEventReferrer == null) {
+    if (_appOpenSentInSession && _pendingEventReferrer == null) {
       return;
     }
 
@@ -1278,53 +1230,42 @@ Future<void> ping() async {
         meSendBuildEventReferrer(channelId: channelId);
     _pendingEventReferrer = null;
 
-    if (eventName == 'app_open') {
-      _appOpenSentInSession = true;
-    }
-    _lastSessionEventAt = DateTime.now();
-    await sendEvent(eventName, {'event_referrer': referrer});
+    _appOpenSentInSession = true;
+    await sendEvent('app_open', {'event_referrer': referrer});
   }
 
-  Map<String, dynamic> _extractEventReferrer(
-    Map<String, dynamic> map, {
-    String sourceType = 'notification',
-  }) {
-    final nested = meSendCoerceMap(map['event_referrer']) ?? map;
-    final messageId = meSendParseString(
-      nested['messageId'] ??
-          nested['message_id'] ??
-          map['messageId'] ??
-          map['message_id'] ??
-          map['id'],
-    );
-    final campaignId = meSendParseString(
-      nested['campaignId'] ??
-          nested['campaign_id'] ??
-          map['campaignId'] ??
-          map['campaign_id'] ??
-          map['campaign'],
-    );
-    final clickToken = meSendParseString(
-      nested['click_token'] ??
-          map['click_token'] ??
-          map['token'] ??
-          map['t'],
-    );
-    final resolvedType = meSendParseString(
-      nested['sourceType'] ??
-          nested['source_type'] ??
-          map['sourceType'] ??
-          map['referrer_type'] ??
-          sourceType,
-    );
+  String _referrerDedupeKey(Map<String, dynamic> referrer) {
+    return [
+      referrer['sourceType'],
+      referrer['campaignId'],
+      referrer['messageId'],
+      referrer['click_token'],
+    ].join('|');
+  }
 
-    return meSendBuildEventReferrer(
-      channelId: channelId,
-      sourceType: resolvedType,
-      campaignId: campaignId,
-      messageId: messageId,
-      clickToken: clickToken,
-    );
+  Future<void> absorbPIdFromApiJson(Map<String, dynamic> json) async {
+    final profileId = meSendExtractPIdFromDynamic(json);
+    if (profileId == null || profileId.isEmpty) {
+      return;
+    }
+    await _persistPId(profileId);
+    sdkPrint('Push profile id absorbed from API JSON');
+  }
+
+  Future<void> _absorbPIdFromResponseData(dynamic responseData) async {
+    final map = meSendCoerceMap(responseData);
+    if (map == null) {
+      return;
+    }
+    await absorbPIdFromApiJson(map);
+  }
+
+  Future<void> _absorbPIdFromResponseBody(String body) async {
+    try {
+      await _absorbPIdFromResponseData(jsonDecode(body));
+    } catch (_) {
+      // Register and link responses are still valid without a profile id.
+    }
   }
 
   Future<void> _runWithRetry(
@@ -1376,15 +1317,6 @@ Future<void> ping() async {
     }
   }
 
-  Future<void> _absorbPIdFromResponse(dynamic responseData) async {
-    final extracted = meSendExtractPIdFromDynamic(responseData);
-    if (extracted == null || extracted.isEmpty) {
-      return;
-    }
-    await _persistPId(extracted);
-    sdkPrint('p_id: $pId');
-  }
-
   Future<void> _attemptGuestReRegistration() async {
     if (!_deviceRegistered) {
       return;
@@ -1432,8 +1364,8 @@ Future<void> ping() async {
     if (response.statusCode == 200 || response.statusCode == 201) {
       final responseData = jsonDecode(response.body);
       await _absorbGuestIdFromRegisterResponse(responseData);
-      await _absorbPIdFromResponse(responseData);
-      sdkPrint('Guest re-registration succeeded: guest_id=$guestId p_id=$pId');
+      await _absorbPIdFromResponseData(responseData);
+      sdkPrint('Guest re-registration succeeded: guest_id=$guestId');
     } else {
       throw Exception(
         'Guest re-registration failed: ${response.statusCode} ${response.body}',
@@ -1461,16 +1393,5 @@ Future<void> ping() async {
 
   String _fingerprintFromJson(Object? value) {
     return jsonEncode(_normalizeJsonValue(value));
-  }
-}
-
-class _MeSendLifecycleObserver with WidgetsBindingObserver {
-  _MeSendLifecycleObserver(this._onState);
-
-  final void Function(AppLifecycleState state) _onState;
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _onState(state);
   }
 }

@@ -123,6 +123,10 @@ void main() {
       expect(meSendNormalizeReferrerSourceType('notification'), 'NOTIFICATION');
       expect(meSendNormalizeReferrerSourceType('in-app'), 'IN_APP');
       expect(meSendNormalizeReferrerSourceType('INBOUND'), 'INBOUND');
+      expect(meSendNormalizeReferrerSourceType('whatsapp'), 'WHATSAPP');
+      expect(meSendNormalizeReferrerSourceType('email'), 'EMAIL');
+      expect(meSendNormalizeReferrerSourceType('sms'), 'SMS');
+      expect(meSendNormalizeReferrerSourceType('inbox'), 'INBOX');
       expect(meSendNormalizeReferrerSourceType('unknown'), isNull);
       expect(meSendNormalizeReferrerSourceType(null), isNull);
     });
@@ -158,6 +162,109 @@ void main() {
       );
       expect(messageOnly['sourceCategory'], 'MESSAGE');
       expect(messageOnly['sourceType'], 'IN_APP');
+    });
+
+    test('meSendResolveEventReferrer prefers the deep link over the payload', () {
+      final referrer = meSendResolveEventReferrer(
+        channelId: 'demo_123',
+        link: 'myapp://open?campaignId=from-link&messageId=from-link&sourceType=whatsapp',
+        payload: {
+          'campaignId': 'from-payload',
+          'messageId': 'from-payload',
+          'sourceType': 'notification',
+          'click_token': 'tok-9',
+        },
+      );
+
+      expect(referrer['sourceCategory'], 'CAMPAIGN');
+      expect(referrer['sourceType'], 'WHATSAPP');
+      expect(referrer['sourceChannel'], 'APP');
+      expect(referrer['sourceChannelId'], 'demo_123');
+      expect(referrer['campaignId'], 'from-link');
+      expect(referrer['messageId'], 'from-link');
+      expect(referrer['click_token'], 'tok-9');
+    });
+
+    test('meSendResolveEventReferrer fills ids missing from the deep link', () {
+      final referrer = meSendResolveEventReferrer(
+        channelId: 'demo_123',
+        link: 'https://go.example.com/open?campaign_id=camp-link',
+        payload: {
+          'message_id': 'msg-payload',
+          'click_token': 'tok-2',
+        },
+        sourceType: 'notification',
+      );
+
+      expect(referrer['sourceCategory'], 'CAMPAIGN');
+      expect(referrer['sourceType'], 'NOTIFICATION');
+      expect(referrer['campaignId'], 'camp-link');
+      expect(referrer['messageId'], 'msg-payload');
+      expect(referrer['click_token'], 'tok-2');
+    });
+
+    test('meSendResolveEventReferrer reads a link embedded in the payload', () {
+      final referrer = meSendResolveEventReferrer(
+        channelId: 'demo_123',
+        payload: {
+          'deeplink': 'app://campaign?campaignId=camp-url&messageId=msg-url',
+          'campaignId': 'camp-field',
+        },
+        sourceType: 'notification',
+      );
+
+      expect(referrer['campaignId'], 'camp-url');
+      expect(referrer['messageId'], 'msg-url');
+      expect(referrer['sourceType'], 'NOTIFICATION');
+    });
+
+    test('meSendShouldUploadRotatedToken covers guest and iOS FCM rotation', () {
+      expect(
+        meSendShouldUploadRotatedToken(
+          storedToken: 'old-fcm',
+          nextToken: 'new-fcm',
+        ),
+        isTrue,
+      );
+      expect(
+        meSendShouldUploadRotatedToken(
+          storedToken: 'same-apns',
+          nextToken: 'same-apns',
+          storedFcmToken: 'old-fcm',
+          nextFcmToken: 'new-fcm',
+        ),
+        isTrue,
+      );
+      expect(
+        meSendShouldUploadRotatedToken(
+          storedToken: 'same',
+          nextToken: 'same',
+          storedFcmToken: 'same-fcm',
+          nextFcmToken: 'same-fcm',
+        ),
+        isFalse,
+      );
+    });
+
+    test('meSendEventRequestBody includes p_id only when present', () {
+      final withProfile = meSendEventRequestBody(
+        userId: 'user-1',
+        channelId: 'demo_123',
+        eventName: 'app_open',
+        eventData: {'event_referrer': {'sourceChannel': 'APP'}},
+        pId: ' profile-1 ',
+      );
+      expect(withProfile['user_id'], 'user-1');
+      expect(withProfile['p_id'], 'profile-1');
+      expect(withProfile['event_name'], 'app_open');
+
+      final withoutProfile = meSendEventRequestBody(
+        userId: 'user-1',
+        channelId: 'demo_123',
+        eventName: 'page_open',
+        eventData: const {},
+      );
+      expect(withoutProfile.containsKey('p_id'), isFalse);
     });
 
     test('TooltipStyle.fromJson tolerates missing and wrong-type fields', () {

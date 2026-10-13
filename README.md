@@ -350,28 +350,36 @@ pushApp.registrationState.listen((state) {
 
 [Pushapp.deviceRegistrationState] still emits `true`/`false` for simple listeners.
 
-### Journey attribution (`app_open` / `app_enter`)
+### Journey attribution (`app_open`)
 
 Session events include `event_referrer` for journeys:
 
 | Field | Values |
 |---|---|
 | `sourceCategory` | `null`, `CAMPAIGN`, `MESSAGE` |
-| `sourceType` | `null`, `NOTIFICATION`, `IN_APP`, `INBOUND`, `OUTBOUND` |
+| `sourceType` | `null`, `NOTIFICATION`, `IN_APP`, `INBOX`, `WHATSAPP`, `EMAIL`, `SMS`, `INBOUND`, `OUTBOUND` |
 | `sourceChannel` | `APP` |
-| `sourceChannelId` | current channel id |
-| `campaignId` / `messageId` | from the opened notification when present |
+| `sourceChannelId` | mobile app id |
+| `campaignId` / `messageId` | deep link first, then notification payload |
 
-- First session: `app_open`
-- Return from background: `app_enter`
-- Notification / deeplink open: same events with `sourceType: NOTIFICATION`
+- First session: `app_open` with null campaign and message ids
+- Notification, in-app, or deep-link open: another `app_open`, including when the app is already open
+- `sourceChannel` is `APP`. `sourceChannelId` is the mobile app id (the identifier passed to `Pushapp`)
 
-The SDK already forwards FCM `onMessageOpenedApp` / `getInitialMessage` payloads. You can also call:
+Campaign and message ids are read from the deep link first. If either is missing, the SDK fills it from the notification payload. Push clicks do this automatically. For WhatsApp, email, SMS, or any other link that opens the app, forward the link when your app receives it:
+
+```dart
+pushApp.handleIncomingLink(
+  link,
+  payload: messageData, // optional fallback when the link omits ids
+);
+```
+
+You can also pass a notification payload directly:
 
 ```dart
 pushApp.handleNotificationPayload({
   ...message.data,
-  if (message.messageId != null) 'messageId': message.messageId,
   'sourceType': 'notification',
 });
 ```

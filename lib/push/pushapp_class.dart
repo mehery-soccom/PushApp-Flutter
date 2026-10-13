@@ -511,8 +511,13 @@ class Pushapp extends PushappBase with PushappCoreMixin, PushappInAppMixin {
         await trackNotificationEvent(clickToken, 'cta', ctaId: action.slot);
       }
 
-      final url = action.url?.trim();
-      if (url == null || url.isEmpty) {
+      final url = action.url?.trim() ?? '';
+      handleIncomingLink(
+        url,
+        payload: data,
+        sourceType: 'notification',
+      );
+      if (url.isEmpty) {
         return;
       }
       final uri = Uri.tryParse(url);

@@ -521,9 +521,13 @@ Future<void> _pollForNotificationData(String userId) async {
                           child: InkWell(
                             borderRadius: BorderRadius.circular(16),
                             onTap: () {
-                              Navigator.of(ctx).pop();
-                              _showPopupRoadblock(
-                                  [htmlContent], messageId, filterId, context);
+                              _expandPipToFullscreen(
+                                pipContext: ctx,
+                                overlayContext: context,
+                                htmlContent: htmlContent,
+                                messageId: messageId,
+                                filterId: filterId,
+                              );
                             },
                           ),
                         ),
@@ -536,9 +540,13 @@ Future<void> _pollForNotificationData(String userId) async {
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: () {
-                            Navigator.of(ctx).pop();
-                            _showPopupRoadblock(
-                                [htmlContent], messageId, filterId, context);
+                            _expandPipToFullscreen(
+                              pipContext: ctx,
+                              overlayContext: context,
+                              htmlContent: htmlContent,
+                              messageId: messageId,
+                              filterId: filterId,
+                            );
                           },
                           child: Container(
                             height: 32,
@@ -566,6 +574,31 @@ Future<void> _pollForNotificationData(String userId) async {
         ),
       ),
     );
+  }
+
+  /// Close the small PiP dialog first, then open the fullscreen overlay on the
+  /// next frame. Showing the second dialog immediately on iOS can inherit the
+  /// PiP's 120x200 constraints, so the expanded view stays stuck in the middle.
+  void _expandPipToFullscreen({
+    required BuildContext pipContext,
+    required BuildContext overlayContext,
+    required String htmlContent,
+    required String messageId,
+    required String filterId,
+  }) {
+    Navigator.of(pipContext).pop();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!overlayContext.mounted) {
+        _onNotificationClosed();
+        return;
+      }
+      _showPopupRoadblock(
+        [htmlContent],
+        messageId,
+        filterId,
+        overlayContext,
+      );
+    });
   }
 
   void _showFloater(
@@ -1104,6 +1137,13 @@ Future<void> _pollForNotificationData(String userId) async {
         }
       },
     );
+    handleIncomingLink(
+      url,
+      sourceType: 'in_app',
+      payload: {
+        if (messageId.isNotEmpty) 'messageId': messageId,
+      },
+    );
     await _handleCta(url);
   }
 
@@ -1308,7 +1348,6 @@ Future<void> _pollForNotificationData(String userId) async {
     Widget contentWidget;
 
     if (htmlContent.isNotEmpty) {
-
       // 1️⃣ Create platform-specific params
       late final PlatformWebViewControllerCreationParams params;
 
@@ -1383,18 +1422,6 @@ Future<void> _pollForNotificationData(String userId) async {
     observer.observe(v, { attributes: true });
   });
 ''');
-
-              // Viewport fix for iOS
-              if (Platform.isIOS) {
-                await controller.runJavaScript('''
-            if (!document.querySelector('meta[name=viewport]')) {
-              var meta = document.createElement('meta');
-              meta.name = 'viewport';
-              meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
-              document.head.appendChild(meta);
-            }
-          ''');
-              }
             },
             onNavigationRequest: (request) {
               final url = request.url;
@@ -1414,7 +1441,9 @@ Future<void> _pollForNotificationData(String userId) async {
     } else {
       final imageWidget = Image.network(
         imageUrl,
-        fit: BoxFit.contain,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
         errorBuilder: (context, error, stackTrace) =>
             const Center(child: Text("Failed to load image")),
       );
@@ -1438,37 +1467,43 @@ Future<void> _pollForNotificationData(String userId) async {
       }
     }
 
-    // Show dialog with the WebView or image
+    // Edge-to-edge overlay. Default showDialog + SafeArea keeps the expanded
+    // PiP as a centered card on iOS, with the host UI still visible around it.
     showDialog(
       context: context,
+      useSafeArea: false,
       barrierDismissible: false,
-      builder: (BuildContext context) {
-        return Scaffold(
-          backgroundColor: Colors.black54,
-          body: Stack(
-            children: [
-              // Fullscreen WebView
-              Positioned.fill(
-                child: contentWidget, // WebView or Image
+      barrierColor: Colors.black,
+      builder: (BuildContext dialogContext) {
+        final size = MediaQuery.sizeOf(dialogContext);
+        return Dialog.fullscreen(
+          backgroundColor: Colors.black,
+          child: SizedBox(
+            width: size.width,
+            height: size.height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned.fill(
+                  child: contentWidget,
+                ),
+              Positioned(
+                top: MediaQuery.paddingOf(dialogContext).top + 8,
+                right: 16,
+                child: _inAppCloseButton(
+                  onPressed: () {
+                    trackInAppEvent(
+                      messageId: messageId,
+                      event: "dismissed",
+                      completion: (success) {},
+                    );
+                    Navigator.of(dialogContext).pop();
+                    _onNotificationClosed();
+                  },
+                ),
               ),
-
-              // Close button overlay
-          Positioned(
-            top: 40,
-            right: 20,
-            child: _inAppCloseButton(
-              onPressed: () {
-                trackInAppEvent(
-                  messageId: messageId,
-                  event: "dismissed",
-                  completion: (success) {},
-                );
-                Navigator.of(context).pop();
-                _onNotificationClosed();
-              },
+            ],
             ),
-          )
-          ],
           ),
         );
       },
