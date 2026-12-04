@@ -324,7 +324,8 @@ void main() {
       expect(style.line2Size, 12.0);
       expect(style.line1TextStyles, ['bold']);
       expect(style.line1Icon, isNotEmpty);
-      expect(style.bgColor, '#000000');
+      // Missing bg_color stays empty so the tooltip can render transparent.
+      expect(style.bgColor, '');
     });
   });
 
