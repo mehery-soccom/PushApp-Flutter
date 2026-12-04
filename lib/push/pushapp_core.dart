@@ -113,7 +113,6 @@ Future<void> track(Map<String, dynamic> event) async {
     final prefs = await SharedPreferences.getInstance();
     userId = prefs.getString('user_id') ?? '';
     await _hydratePIdFromStorage();
-    final lastToken = prefs.getString('device_token');
 
     try {
       if (Platform.isAndroid) {
@@ -154,7 +153,6 @@ Future<void> track(Map<String, dynamic> event) async {
 
         final fcm = fcmToken?.trim();
 
-        final lastFcm = prefs.getString(_prefFcmTokenKey);
         if (!_deviceRegistered) {
           await prefs.setString('device_token', apns);
           if (fcm != null && fcm.isNotEmpty) {

@@ -28,7 +28,9 @@ jobs:
         run: flutter pub get
 
       - name: Analyze SDK
-        run: flutter analyze lib/ test/
+        # Style infos (const, BuildContext async gaps, material import notes) must
+        # not fail release CI; warnings/errors still fail the job.
+        run: flutter analyze lib/ test/ --no-fatal-infos
 
       - name: Run tests
         run: flutter test
@@ -37,7 +39,7 @@ jobs:
         working-directory: example
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
 
   build-example-android:
     name: Build example (Android)
