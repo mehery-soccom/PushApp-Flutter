@@ -7,6 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'sdk_logging.dart';
 
@@ -23,6 +24,38 @@ void setMeSendNotificationOpenHandler(MeSendNotificationOpenHandler? handler) {
   if (handler != null && pending != null) {
     _pendingNotificationOpen = null;
     handler(pending);
+  }
+}
+
+Future<void> Function(String url)? meSendHostOpenUrl;
+
+String? _lastOpenedNotificationUrl;
+DateTime? _lastOpenedNotificationAt;
+
+Future<void> meSendOpenNotificationClickUrl(String url) async {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return;
+  final now = DateTime.now();
+  if (_lastOpenedNotificationUrl == trimmed &&
+      _lastOpenedNotificationAt != null &&
+      now.difference(_lastOpenedNotificationAt!) < const Duration(seconds: 3)) {
+    return;
+  }
+  _lastOpenedNotificationUrl = trimmed;
+  _lastOpenedNotificationAt = now;
+
+  final host = meSendHostOpenUrl;
+  if (host != null) {
+    await host(trimmed);
+    return;
+  }
+
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || !(uri.hasScheme && (uri.scheme == 'http' || uri.scheme == 'https'))) {
+    return;
+  }
+  if (await canLaunchUrl(uri)) {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 }
 
@@ -100,10 +133,8 @@ class MeSendPushAction {
     this.url,
   });
 
-  /// Slot key (`action1`, `action2`, …), reported as `ctaId` when tracking.
-  ///
-  /// Matches the native `CTATrackingActivity` contract so CTA analytics are
-  /// identical across the Dart and native display paths.
+  /// Slot key (`action1`, `action2`, …). Template `action{n}` is [actionId]
+  /// and is sent as track `data.button_id`.
   final String slot;
 
   /// Button label shown in the tray.
@@ -269,7 +300,8 @@ class MeSendDataPushPayload {
         MeSendPushAction(
           slot: 'action$slot',
           title: title,
-          actionId: _stringOrNull(data['action$slot']),
+          actionId: _stringOrNull(data['action$slot']) ??
+              _stringOrNull(data['button_id$slot']),
           url: _stringOrNull(data['url$slot']),
         ),
       );
@@ -380,6 +412,11 @@ class MeSendPushNotificationDisplay {
   static bool _backgroundTrayReady = false;
   static bool _listenersAttached = false;
   static final Set<String> _androidChannelsCreated = <String>{};
+
+  /// When true, Dart does not post an Android tray notification.
+  /// Use this if the host already displays FCM from a native
+  /// `FirebaseMessagingService` (otherwise testers see the same push twice).
+  static bool skipAndroidTrayDisplay = false;
 
   /// Attaches FCM foreground listeners.
   ///
@@ -580,6 +617,14 @@ class MeSendPushNotificationDisplay {
       return;
     }
 
+    if (Platform.isAndroid && skipAndroidTrayDisplay) {
+      meherySenderLog(
+        'skip tray on Android — host native FCM service displays',
+        tag: 'Push|$source',
+      );
+      return;
+    }
+
     // Always post our expandable Big Text tray. The system compact shade
     // has no ▼ and hides the full body.
 
@@ -690,11 +735,12 @@ class MeSendPushNotificationDisplay {
 
     final data = _decodeResponsePayload(response.payload);
     for (final action in MeSendDataPushPayload._parseActions(data)) {
-      if (action.slot != actionId) {
+      if (action.slot != actionId && action.actionId != actionId) {
         continue;
       }
       meherySenderLog(
-        'CTA tapped: ${action.slot} (${action.title}) → ${action.url}',
+        'CTA tapped: ${action.slot} button_id=${action.actionId} '
+        '(${action.title}) → ${action.url}',
         tag: 'Push|cta',
       );
       handler(action, data);

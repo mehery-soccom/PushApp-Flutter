@@ -10,6 +10,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.1.19] - 2026-12-04
+
+Push track identity and CTA analytics aligned with the shared PushApp contract, with clearer in-app engagement behavior.
+
+### Added
+
+- **Push track identity** — `POST /pushapp/api/v1/notification/push/track` now includes `user_id`, `device_id`, `contact_id` (`{user_id}_{device_id}`), and `p_id` when available.
+- **CTA track fields** — CTA events send `data.ctaId` (button title) and `data.button_id` (action id). Open events keep an empty `data` object.
+
+### Fixed
+
+- **In-app engagement** — improved overlay presentation and click handling for banner and related templates, including campaign close-button styling and more reliable notification-url engagement.
+
+### Migration from 0.1.18 → 0.1.19
+
+1. **pubspec** — bump `mehery_sender: ^0.1.19`.
+2. No host API changes are required for push track identity or CTA fields; the SDK supplies them.
+
+---
+
 ## [0.1.18] - 2026-09-30
 
 Profile id on events, journey attribution, app-update events, and FCM token refresh against the existing update-token API.
@@ -358,7 +378,8 @@ First semver-aligned integration baseline for production hosts.
 
 ---
 
-[Unreleased]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.18...HEAD
+[Unreleased]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.19...HEAD
+[0.1.19]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.15...v0.1.16

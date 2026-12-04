@@ -246,6 +246,49 @@ void main() {
       );
     });
 
+    test('meSendPushTrackIdentityFields builds contact_id from user and device', () {
+      final fields = meSendPushTrackIdentityFields(
+        userId: ' code1 ',
+        deviceId: ' dev1 ',
+        pId: ' pid-9 ',
+      );
+      expect(fields['user_id'], 'code1');
+      expect(fields['device_id'], 'dev1');
+      expect(fields['contact_id'], 'code1_dev1');
+      expect(fields['p_id'], 'pid-9');
+
+      final empty = meSendPushTrackIdentityFields(userId: '', deviceId: '');
+      expect(empty, isEmpty);
+    });
+
+    test('meSendPushTrackRequestBody includes identity and optional ctaId', () {
+      final opened = meSendPushTrackRequestBody(
+        token: 'click-1',
+        event: 'opened',
+        userId: 'u1',
+        deviceId: 'd1',
+        pId: 'p1',
+      );
+      expect(opened['t'], 'click-1');
+      expect(opened['event'], 'opened');
+      expect(opened['user_id'], 'u1');
+      expect(opened['device_id'], 'd1');
+      expect(opened['contact_id'], 'u1_d1');
+      expect(opened['p_id'], 'p1');
+      expect(opened['data'], isEmpty);
+
+      final cta = meSendPushTrackRequestBody(
+        token: 'click-1',
+        event: 'cta',
+        ctaId: 'Buy',
+        buttonId: 'ON_1',
+        userId: 'u1',
+        deviceId: 'd1',
+      );
+      expect(cta['data'], {'ctaId': 'Buy', 'button_id': 'ON_1'});
+      expect(cta.containsKey('p_id'), isFalse);
+    });
+
     test('meSendEventRequestBody includes p_id only when present', () {
       final withProfile = meSendEventRequestBody(
         userId: 'user-1',
@@ -814,6 +857,24 @@ void main() {
   });
 
   group('trackNotification argument parsing', () {
+    test('nativeTracked means the CTA was already posted', () {
+      expect(
+        meSendNotificationTrackHandledNatively({
+          'token': 'click-token',
+          'event': 'cta',
+          'nativeTracked': true,
+        }),
+        isTrue,
+      );
+      expect(
+        meSendNotificationTrackHandledNatively({
+          'token': 'click-token',
+          'event': 'cta',
+        }),
+        isFalse,
+      );
+    });
+
     test('parses token and event from map', () {
       final args = meSendParseTrackNotificationArgs({
         'token': 'click-token',
@@ -824,6 +885,17 @@ void main() {
       expect(args?.token, 'click-token');
       expect(args?.event, 'cta');
       expect(args?.ctaId, 'action1');
+      expect(args?.buttonId, isNull);
+    });
+
+    test('parses button_id from track args', () {
+      final args = meSendParseTrackNotificationArgs({
+        'token': 'click-token',
+        'event': 'cta',
+        'ctaId': '',
+        'button_id': 'ON_1',
+      });
+      expect(args?.buttonId, 'ON_1');
     });
 
     test('accepts legacy t alias for token', () {

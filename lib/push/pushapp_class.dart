@@ -126,6 +126,7 @@ abstract class PushappBase {
 
   final Map<String, void Function(List<dynamic>, String, String)>
       _placeholderListeners = {};
+  final Map<String, Map<String, dynamic>> _placeholderTemplateStyles = {};
 
   final _controller = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get events => _controller.stream;
@@ -496,9 +497,8 @@ class Pushapp extends PushappBase with PushappCoreMixin, PushappInAppMixin {
 
   /// Tracks a tray CTA button tap and opens its URL.
   ///
-  /// Mirrors the native `CTATrackingActivity` contract — event `cta` with the
-  /// slot name (`action1`, …) as `ctaId` — so both display paths report the
-  /// same analytics.
+  /// CTA track: `data.ctaId` is button text (`title{n}`), `data.button_id`
+  /// is `action{n}`.
   Future<void> _handlePushNotificationAction(
     MeSendPushAction action,
     Map<String, dynamic> data,
@@ -508,7 +508,22 @@ class Pushapp extends PushappBase with PushappCoreMixin, PushappInAppMixin {
       if (clickToken.isEmpty) {
         sdkPrint('PushApp: push CTA tap without click_token — not tracked');
       } else {
-        await trackNotificationEvent(clickToken, 'cta', ctaId: action.slot);
+        final buttonId = () {
+          final fromAction = (action.actionId ?? '').trim();
+          if (fromAction.isNotEmpty) return fromAction;
+          return meSendParseString(data[action.slot]).trim();
+        }();
+        final ctaId = action.title.trim();
+        sdkPrint(
+          'CTA track payload data: ctaId=$ctaId button_id=$buttonId '
+          '(from ${action.slot})',
+        );
+        await trackNotificationEvent(
+          clickToken,
+          'cta',
+          ctaId: ctaId,
+          buttonId: buttonId,
+        );
       }
 
       final url = action.url?.trim() ?? '';

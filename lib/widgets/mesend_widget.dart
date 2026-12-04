@@ -59,6 +59,10 @@ class _MeSendWidgetState extends State<MeSendWidget> {
       );
   }
 
+  Map<String, dynamic> get _placeholderStyle =>
+      widget.meSend._placeholderTemplateStyles[widget.placeholderId] ??
+      const <String, dynamic>{};
+
   void _onContentReceived(List<dynamic> contentList,String messageId, String filterId ) {
     if (contentList.isEmpty || contentList.first is! String) return;
 
@@ -124,16 +128,12 @@ class _MeSendWidgetState extends State<MeSendWidget> {
         NavigationDelegate(
           onPageFinished: (url) async {
             // CTA bridge: connect JS events to Dart
-            await controller.runJavaScript('''
-            window.handleClick = function(eventType, lab, val) {
-              var message = JSON.stringify({
-                event: eventType,
-                timestamp: Date.now(),
-                data: { url: "", label: lab, value: val }
-              });
-              InAppChannel.postMessage(message);
-            };
-          ''');
+            await widget.meSend._installInAppHandleClickBridge(controller);
+            await widget.meSend._attachEngagementNotificationClickJs(
+              controller,
+              widget.meSend._resolveNotificationClickUrl(_placeholderStyle),
+              allowFullAreaFallback: true,
+            );
 
             // Video autoplay + inline fix
             await controller.runJavaScript('''
@@ -205,10 +205,26 @@ class _MeSendWidgetState extends State<MeSendWidget> {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: _htmlContent != null
-            ? WebViewWidget(
-          // Controller is now guaranteed to be non-null after initState
-          controller: _controller!,
-        )
+            ? Stack(
+                children: [
+                  Positioned.fill(
+                    child: WebViewWidget(controller: _controller!),
+                  ),
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: widget.meSend._inAppCloseButton(
+                      templateStyle: _placeholderStyle,
+                      onPressed: () {
+                        if (!mounted) return;
+                        setState(() {
+                          _htmlContent = null;
+                        });
+                      },
+                    ),
+                  ),
+                ],
+              )
             : const Center(child: SizedBox.shrink()),
       ),
     );

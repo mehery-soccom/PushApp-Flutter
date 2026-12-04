@@ -29,20 +29,38 @@ Future<void> track(Map<String, dynamic> event) async {
     final tokenRaw = event['t'] ?? event['token'];
     final token = tokenRaw?.toString().trim();
     final eventName = event['event']?.toString().trim();
-    final ctaId = event['ctaId'];
+    final ctaId = event['ctaId'] ?? event['cta_id'];
+    final buttonId = event['button_id'] ?? event['buttonId'];
 
     if (token == null || token.isEmpty || eventName == null || eventName.isEmpty) {
       sdkPrint('PushApp: skipped push track — missing token or event');
       return;
     }
 
-    final body = {
-      "t": token,
-      "event": eventName,
-      "data": ctaId != null ? {"ctaId": ctaId} : {}
-    };
+    final identity = await _pushTrackIdentity();
+    final body = meSendPushTrackRequestBody(
+      token: token,
+      event: eventName,
+      ctaId: ctaId?.toString(),
+      buttonId: buttonId?.toString(),
+      userId: identity.userId,
+      deviceId: identity.deviceId,
+      pId: identity.pId,
+    );
+    await _publishTrackIdentityToNative(identity);
+    sdkPrint(
+      'TRACK_CLICK event=$eventName ctaId=${ctaId ?? ''} '
+      'button_id=${buttonId ?? ''} '
+      'user_id=${identity.userId} device_id=${identity.deviceId} '
+      'contact_id=${body['contact_id'] ?? ''} p_id=${identity.pId} body=$body',
+    );
 
-    const requestHeaders = {"Content-Type": "application/json"};
+    // Match Unity: push track always sends X-OS-Name (Rickbell / backend routing).
+    final deviceHeaders = await getDeviceHeaders();
+    final requestHeaders = <String, String>{
+      'Content-Type': 'application/json',
+      ...deviceHeaders,
+    };
     await _meSendHttpPost(
       url,
       headers: requestHeaders,
@@ -58,6 +76,7 @@ Future<void> track(Map<String, dynamic> event) async {
 
   void unregisterPlaceholderListener(String placeholderId) {
     _placeholderListeners.remove(placeholderId);
+    _placeholderTemplateStyles.remove(placeholderId);
   }
 
   void sendWidgetOpen(String placeholderId) {
@@ -118,13 +137,10 @@ Future<void> track(Map<String, dynamic> event) async {
             sdkPrint('User already logged in: $userId');
             _setupSocket(userId);
           }
-          if (meSendShouldUploadRotatedToken(
-            storedToken: lastToken,
-            nextToken: token,
-          )) {
-            await updateDeviceToken(token);
-            await prefs.setString('device_token', token);
-          }
+          // Always refresh the server token. Cached registration used to skip
+          // this when the local token was unchanged, leaving push_token null.
+          await updateDeviceToken(token);
+          await prefs.setString('device_token', token);
         }
       } else if (Platform.isIOS) {
         final apns = apnsToken?.trim();
@@ -153,17 +169,10 @@ Future<void> track(Map<String, dynamic> event) async {
             sdkPrint('User already logged in: $userId');
             _setupSocket(userId);
           }
-          if (meSendShouldUploadRotatedToken(
-            storedToken: lastToken,
-            nextToken: apns,
-            storedFcmToken: lastFcm,
-            nextFcmToken: fcm,
-          )) {
-            await updateDeviceToken(apns, fcmToken: fcm);
-            await prefs.setString('device_token', apns);
-            if (fcm != null && fcm.isNotEmpty) {
-              await prefs.setString(_prefFcmTokenKey, fcm);
-            }
+          await updateDeviceToken(apns, fcmToken: fcm);
+          await prefs.setString('device_token', apns);
+          if (fcm != null && fcm.isNotEmpty) {
+            await prefs.setString(_prefFcmTokenKey, fcm);
           }
         }
       } else {
@@ -260,11 +269,14 @@ Future<void> track(Map<String, dynamic> event) async {
           );
           return null;
         }
-        await trackNotificationEvent(
-          args.token,
-          args.event,
-          ctaId: args.ctaId,
-        );
+        if (!meSendNotificationTrackHandledNatively(call.arguments)) {
+          await trackNotificationEvent(
+            args.token,
+            args.event,
+            ctaId: args.ctaId,
+            buttonId: args.buttonId,
+          );
+        }
         handleNotificationPayload(call.arguments);
         return null;
       default:
@@ -274,7 +286,12 @@ Future<void> track(Map<String, dynamic> event) async {
   }
 
 
-  Future<void> trackNotificationEvent(String token, String event, {String? ctaId}) async {
+  Future<void> trackNotificationEvent(
+    String token,
+    String event, {
+    String? ctaId,
+    String? buttonId,
+  }) async {
     final normalizedToken = token.trim();
     final normalizedEvent = event.trim();
     if (normalizedToken.isEmpty || normalizedEvent.isEmpty) {
@@ -286,13 +303,33 @@ Future<void> track(Map<String, dynamic> event) async {
     }
     final url = Uri.parse('$serverUrl/pushapp/api/v1/notification/push/track');
 
-    final body = {
-      't': normalizedToken,
-      'event': normalizedEvent,
-      if (ctaId != null) 'data': {'ctaId': ctaId},
-    };
+    final identity = await _pushTrackIdentity();
+    final body = meSendPushTrackRequestBody(
+      token: normalizedToken,
+      event: normalizedEvent,
+      ctaId: ctaId,
+      buttonId: buttonId,
+      userId: identity.userId,
+      deviceId: identity.deviceId,
+      pId: identity.pId,
+    );
+    await _publishTrackIdentityToNative(identity);
+    final contactId = (identity.userId.isNotEmpty && identity.deviceId.isNotEmpty)
+        ? '${identity.userId}_${identity.deviceId}'
+        : '';
+    sdkPrint(
+      'TRACK_CLICK event=$normalizedEvent ctaId=${ctaId ?? ''} '
+      'button_id=${buttonId ?? ''} '
+      'user_id=${identity.userId} device_id=${identity.deviceId} '
+      'contact_id=$contactId p_id=${identity.pId} body=$body',
+    );
 
-    const requestHeaders = {'Content-Type': 'application/json'};
+    // Match Unity: push track always sends X-OS-Name (Rickbell / backend routing).
+    final deviceHeaders = await getDeviceHeaders();
+    final requestHeaders = <String, String>{
+      'Content-Type': 'application/json',
+      ...deviceHeaders,
+    };
     try {
       final response = await _meSendHttpPost(
         url,
@@ -512,6 +549,7 @@ Future<void> track(Map<String, dynamic> event) async {
         }
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('user_id', userId);
+        await _publishTrackIdentityToNative(await _pushTrackIdentity());
       } else {
         sdkPrint('Failed to register user: ${response.body}');
         throw Exception('Failed to register user: ${response.body}');
@@ -1041,6 +1079,35 @@ Future<void> ping() async {
     }
   }
 
+  Future<({String userId, String deviceId, String pId})> _pushTrackIdentity() async {
+    final prefs = await SharedPreferences.getInstance();
+    var userId = (prefs.getString('user_id') ?? '').trim();
+    if (userId.isEmpty) {
+      await _hydrateGuestIdFromStorage();
+      userId = guestId.trim();
+    }
+    final deviceId = await getDeviceId();
+    final pId = await _resolvedPId();
+    return (userId: userId, deviceId: deviceId, pId: pId);
+  }
+
+  Future<void> _publishTrackIdentityToNative(
+    ({String userId, String deviceId, String pId}) identity,
+  ) async {
+    final payload = <String, String>{
+      if (identity.userId.isNotEmpty) 'user_id': identity.userId,
+      if (identity.deviceId.isNotEmpty) 'device_id': identity.deviceId,
+      if (identity.pId.isNotEmpty) 'p_id': identity.pId,
+    };
+    if (payload.isEmpty) {
+      return;
+    }
+    try {
+      await const MethodChannel('com.mehery.admin/live_activity')
+          .invokeMethod('setPushTrackIdentity', payload);
+    } catch (_) {}
+  }
+
   static const _key = "persistent_device_id";
   static String? _cachedDeviceId;
 
@@ -1110,7 +1177,8 @@ Future<void> ping() async {
       final deviceId = await getDeviceId();
       headers.addAll({
         'X-Device-Model': androidInfo.model,
-        'X-OS-Name': 'ANDROID',
+        // Match Unity / Rickbell: request.headers["x-os-name"] == "Android"|"iOS"
+        'X-OS-Name': 'Android',
         'X-OS-Version': androidInfo.version.release,
         'X-Manufacturer': androidInfo.manufacturer,
         'X-API-Level': androidInfo.version.sdkInt.toString(),
@@ -1124,7 +1192,8 @@ Future<void> ping() async {
       final iosInfo = await PushappBase._deviceInfoPlugin.iosInfo;
       headers.addAll({
         'X-Device-Model': iosInfo.model,
-        'X-OS-Name': 'IOS',
+        // Match Unity / Rickbell: request.headers["x-os-name"] == "Android"|"iOS"
+        'X-OS-Name': 'iOS',
         'X-OS-Version': iosInfo.systemVersion,
         'X-System-Name': iosInfo.systemName,
         'X-Device-ID': deviceId,
@@ -1158,6 +1227,12 @@ Future<void> ping() async {
       sourceType: sourceType,
     );
     _scheduleAppOpen(eventReferrer: referrer, immediate: true);
+    final openUrl = trimmedLink.isNotEmpty
+        ? trimmedLink
+        : meSendResolveNotificationOpenUrl(map);
+    if (openUrl.isNotEmpty) {
+      unawaited(meSendOpenNotificationClickUrl(openUrl));
+    }
   }
 
   /// Attributes `app_open` from any incoming deep link (push, WhatsApp, email,

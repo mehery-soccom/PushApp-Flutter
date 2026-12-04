@@ -15,6 +15,10 @@ class TooltipStyle {
   final double line2Size;
   final List<String> line1TextStyles; // ✅ added
   final List<String> line2TextStyles; // ✅ added
+  final String closeIconColor;
+  final String closeBackgroundColor;
+  final String closeBorderColor;
+  final String notificationUrl;
 
   TooltipStyle({
     required this.line1,
@@ -29,6 +33,10 @@ class TooltipStyle {
     required this.line2Size,
     required this.line1TextStyles, // ✅ added
     required this.line2TextStyles, // ✅ added
+    this.closeIconColor = '',
+    this.closeBackgroundColor = '',
+    this.closeBorderColor = '',
+    this.notificationUrl = '',
   });
 
   /// 👇 Put the decoder inside the class
@@ -55,13 +63,34 @@ class TooltipStyle {
     final bgColorRaw = meSendParseString(json["bg_color"]);
     final line1ColorRaw = meSendParseString(json["line1_font_color"]);
     final line2ColorRaw = meSendParseString(json["line2_font_color"]);
+    final closeIconRaw = meSendParseString(
+      json["cross_color"] ?? json["close_button_icon_color"],
+    );
+    final closeBgRaw = meSendParseString(
+      json["cross_bg_color"] ?? json["close_button_background_color"],
+    );
+    final closeBorderRaw = meSendParseString(json["cross_border_color"]);
+    var notificationUrl = '';
+    for (final key in [
+      'notification_url',
+      'notificationUrl',
+      'url',
+      'button1_url',
+      'button2_url',
+    ]) {
+      final value = meSendParseString(json[key]);
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        notificationUrl = value;
+        break;
+      }
+    }
 
     return TooltipStyle(
       line1: meSendParseString(json["line_1"]),
       richline1: richline1,
       line2: meSendParseString(json["line_2"]),
       line1Icon: line1Icon,
-      bgColor: bgColorRaw.isNotEmpty ? bgColorRaw : "#000000",
+      bgColor: bgColorRaw,
       line1Color: line1ColorRaw.isNotEmpty ? line1ColorRaw : "#FFFFFF",
       line1Size: meSendParseDouble(json["line1_font_size"], fallback: 14),
       line2Color: line2ColorRaw.isNotEmpty ? line2ColorRaw : "#FFFFFF",
@@ -69,6 +98,10 @@ class TooltipStyle {
       width: meSendParseDouble(json["width"], fallback: 70),
       line1TextStyles: meSendParseStringList(json["line1_text_styles"]),
       line2TextStyles: meSendParseStringList(json["line2_text_styles"]),
+      closeIconColor: closeIconRaw,
+      closeBackgroundColor: closeBgRaw,
+      closeBorderColor: closeBorderRaw,
+      notificationUrl: notificationUrl,
     );
   }
 
@@ -108,6 +141,31 @@ class TooltipSdk extends ChangeNotifier {
     } catch (_) {
       return Colors.transparent;
     }
+  }
+
+  Widget _tooltipCloseButton(TooltipStyle? style) {
+    final iconColor = style != null && style.closeIconColor.isNotEmpty
+        ? _parseColor(style.closeIconColor)
+        : Colors.white;
+    final backgroundColor = style != null && style.closeBackgroundColor.isNotEmpty
+        ? _parseColor(style.closeBackgroundColor)
+        : Colors.black54;
+    final borderColor = style != null && style.closeBorderColor.isNotEmpty
+        ? _parseColor(style.closeBorderColor)
+        : null;
+    return Container(
+      width: 24,
+      height: 24,
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        shape: BoxShape.circle,
+        border: borderColor == null
+            ? null
+            : Border.all(color: borderColor, width: 1),
+      ),
+      alignment: Alignment.center,
+      child: Icon(Icons.close, size: 12, color: iconColor),
+    );
   }
 
   /// Title row: prefers API `richline_1` (HTML) over plain `line_1`, optional `line1_icon` prefix.
@@ -218,47 +276,59 @@ class TooltipSdk extends ChangeNotifier {
           width: screenWidth * (style.width / 100),
           child: Stack(
             children: [
-              // 👇 Actual content
-              Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (style.richline1.trim().isNotEmpty ||
-                        style.line1.isNotEmpty ||
-                        style.line1Icon.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: _buildTooltipLine1(style, _buildTextStyle),
-                      ),
-                    if (style.line2.isNotEmpty)
-                      Text(
-                        style.line2,
-                        style: _buildTextStyle(
-                          fontSize: style.line2Size,
-                          color: style.line2Color,
-                          styles: style.line2TextStyles,
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: style.notificationUrl.isEmpty
+                    ? null
+                    : () {
+                        final app = PushappBase.activeInstance;
+                        if (app is Pushapp) {
+                          unawaited(
+                            app._handleEngagementNotificationClick(
+                              messageId: '',
+                              filterId: '',
+                              notificationUrl: style.notificationUrl,
+                            ),
+                          );
+                        }
+                        controller.hideTooltip();
+                        TooltipSdk()._handleTooltipDismissed(placeholderId);
+                      },
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 28, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (style.richline1.trim().isNotEmpty ||
+                          style.line1.isNotEmpty ||
+                          style.line1Icon.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: _buildTooltipLine1(style, _buildTextStyle),
                         ),
-                      ),
-                  ],
+                      if (style.line2.isNotEmpty)
+                        Text(
+                          style.line2,
+                          style: _buildTextStyle(
+                            fontSize: style.line2Size,
+                            color: style.line2Color,
+                            styles: style.line2TextStyles,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-
-              // 👇 Close button at top right
               Positioned(
                 top: 0,
                 right: 0,
                 child: GestureDetector(
                   onTap: () {
-                    controller.hideTooltip(); // closes tooltip
+                    controller.hideTooltip();
                     TooltipSdk()._handleTooltipDismissed(placeholderId);
                   },
-                  child: const Icon(
-                    Icons.close,
-                    size: 18,
-                    color: Colors.white,
-                  ),
+                  child: _tooltipCloseButton(style),
                 ),
               ),
             ],
@@ -270,7 +340,7 @@ class TooltipSdk extends ChangeNotifier {
           controller: controller,
           barrierConfig: const super_tooltip.BarrierConfiguration(show: true),
           style: super_tooltip.TooltipStyle(
-            backgroundColor: style != null
+            backgroundColor: style != null && style.bgColor.trim().isNotEmpty
                 ? _parseColor(style.bgColor)
                 : Colors.transparent,
           ),

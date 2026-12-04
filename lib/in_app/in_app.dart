@@ -136,7 +136,13 @@ Future<void> _pollForNotificationData(String userId) async {
     }
 
     sdkPrint('Dispatching inline in-app to placeholder: $placeholderId');
-    _notifyPlaceholder(placeholderId, [htmlContent], messageId, filterId);
+    _notifyPlaceholder(
+      placeholderId,
+      [htmlContent],
+      messageId,
+      filterId,
+      templateStyle: templateStyle,
+    );
   }
 
   Future<void> _showTooltipFromPollResult(
@@ -327,7 +333,14 @@ Future<void> _pollForNotificationData(String userId) async {
       final align = getAlignment(style);
       sdkPrint(align);
       if (contentList.isNotEmpty && overlayContext != null) {
-        _showPip(contentList, messageId, filterId, overlayContext, align: align);
+        _showPip(
+          contentList,
+          messageId,
+          filterId,
+          overlayContext,
+          align: align,
+          templateStyle: templateStyle,
+        );
       }
     }
     if (type.toLowerCase().contains('floater')) {
@@ -353,7 +366,13 @@ Future<void> _pollForNotificationData(String userId) async {
       sdkPrint("contentList $contentList");
       if (placeholderId.isNotEmpty && contentList.isNotEmpty) {
         sdkPrint("Dispatching content to placeholder: $placeholderId");
-        _notifyPlaceholder(placeholderId, contentList, messageId, filterId);
+        _notifyPlaceholder(
+          placeholderId,
+          contentList,
+          messageId,
+          filterId,
+          templateStyle: templateStyle,
+        );
       } else {
         sdkPrint("Placeholder data invalid or content missing.");
       }
@@ -369,10 +388,19 @@ Future<void> _pollForNotificationData(String userId) async {
 
 
 
-  void _notifyPlaceholder(String placeholderId, List<dynamic> contentList, String? messageId, String? filterId) {
+  void _notifyPlaceholder(
+    String placeholderId,
+    List<dynamic> contentList,
+    String? messageId,
+    String? filterId, {
+    Map<String, dynamic>? templateStyle,
+  }) {
+    if (templateStyle != null) {
+      _placeholderTemplateStyles[placeholderId] = templateStyle;
+    }
     final listener = _placeholderListeners[placeholderId];
     if (listener != null) {
-      listener(contentList,messageId!,filterId!);
+      listener(contentList, messageId!, filterId!);
     } else {
       sdkPrint("No listener registered for placeholder: $placeholderId");
     }
@@ -387,10 +415,15 @@ Future<void> _pollForNotificationData(String userId) async {
       String filterId,
       BuildContext context, {
         String align = "bottom-right", // supports 9 alignments
+        Map<String, dynamic>? templateStyle,
       }) {
     if (contentList.isEmpty || contentList.first is! String) return;
 
     final htmlContent = contentList.first as String;
+    final pipImageUrl = _firstCreativeImageUrl(htmlContent, templateStyle);
+    final pipVideoUrl = meSendParseString(templateStyle?['video_url']).trim();
+    final useNativeImage =
+        pipImageUrl.startsWith('http') && pipVideoUrl.isEmpty;
 
     // --- START WebViewController INITIALIZATION (FIXED FOR iOS VIDEO) ---
     PlatformWebViewControllerCreationParams params;
@@ -508,10 +541,19 @@ Future<void> _pollForNotificationData(String userId) async {
                   borderRadius: BorderRadius.circular(16),
                   child: Stack(
                     children: [
-                      /// WebView Content
-                      Container(
-                        color: Colors.transparent,
-                        child: WebViewWidget(controller: controller),
+                      Positioned.fill(
+                        child: useNativeImage
+                            ? Image.network(
+                                pipImageUrl,
+                                fit: BoxFit.cover,
+                                alignment: Alignment.center,
+                                errorBuilder: (context, error, stackTrace) =>
+                                    WebViewWidget(controller: controller),
+                              )
+                            : ColoredBox(
+                                color: Colors.transparent,
+                                child: WebViewWidget(controller: controller),
+                              ),
                       ),
 
                       /// Overlay Click Handler (transparent touch layer)
@@ -527,13 +569,14 @@ Future<void> _pollForNotificationData(String userId) async {
                                 htmlContent: htmlContent,
                                 messageId: messageId,
                                 filterId: filterId,
+                                templateStyle: templateStyle,
                               );
                             },
                           ),
                         ),
                       ),
 
-                      /// Share Icon on Top-Right
+                      /// Expand control on compact PiP (not the close/X).
                       Positioned(
                         top: 8,
                         right: 8,
@@ -546,6 +589,7 @@ Future<void> _pollForNotificationData(String userId) async {
                               htmlContent: htmlContent,
                               messageId: messageId,
                               filterId: filterId,
+                              templateStyle: templateStyle,
                             );
                           },
                           child: Container(
@@ -555,7 +599,7 @@ Future<void> _pollForNotificationData(String userId) async {
                               color: Colors.black54,
                               borderRadius: BorderRadius.circular(8),
                             ),
-                            child: Center(
+                            child: const Center(
                               child: Icon(
                                 Icons.share,
                                 size: 18,
@@ -585,6 +629,7 @@ Future<void> _pollForNotificationData(String userId) async {
     required String htmlContent,
     required String messageId,
     required String filterId,
+    Map<String, dynamic>? templateStyle,
   }) {
     Navigator.of(pipContext).pop();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -592,13 +637,134 @@ Future<void> _pollForNotificationData(String userId) async {
         _onNotificationClosed();
         return;
       }
+      final imageUrl = _firstCreativeImageUrl(htmlContent, templateStyle);
+      if (imageUrl.startsWith('http')) {
+        _presentPipFullscreen(
+          context: overlayContext,
+          imageUrl: imageUrl,
+          messageId: messageId,
+          filterId: filterId,
+          templateStyle: templateStyle,
+        );
+        return;
+      }
       _showPopupRoadblock(
         [htmlContent],
         messageId,
         filterId,
         overlayContext,
+        templateStyle: templateStyle,
       );
     });
+  }
+
+  String _firstCreativeImageUrl(String html, [Map<String, dynamic>? style]) {
+    final fromStyle = meSendParseString(style?['image_url']).trim();
+    if (fromStyle.startsWith('http')) {
+      return fromStyle;
+    }
+
+    final decoded = html
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#34;', '"')
+        .replaceAll('&amp;', '&');
+
+    final cssUrl = RegExp(
+      r'''url\(["']?(https?://[^"')]+)["']?\)''',
+      caseSensitive: false,
+    ).firstMatch(decoded);
+    if (cssUrl != null) {
+      return cssUrl.group(1) ?? '';
+    }
+
+    for (final match in RegExp(
+      r'''src=["']([^"']+)["']''',
+      caseSensitive: false,
+    ).allMatches(decoded)) {
+      final src = (match.group(1) ?? '').trim();
+      if (src.startsWith('http')) {
+        return src;
+      }
+    }
+    return '';
+  }
+
+  void _presentPipFullscreen({
+    required BuildContext context,
+    required String imageUrl,
+    required String messageId,
+    required String filterId,
+    Map<String, dynamic>? templateStyle,
+  }) {
+    final notificationClickUrl = _resolveNotificationClickUrl(templateStyle);
+
+    Navigator.of(context, rootNavigator: true).push(
+      PageRouteBuilder<void>(
+        opaque: true,
+        fullscreenDialog: true,
+        barrierDismissible: false,
+        pageBuilder: (dialogContext, animation, secondaryAnimation) {
+          Widget photo = Image.network(
+            imageUrl,
+            fit: BoxFit.cover,
+            alignment: Alignment.center,
+            width: double.infinity,
+            height: double.infinity,
+            errorBuilder: (context, error, stackTrace) =>
+                const Center(child: Text("Failed to load image")),
+          );
+          if (notificationClickUrl.isNotEmpty) {
+            photo = GestureDetector(
+              onTap: () async {
+                await _handleEngagementNotificationClick(
+                  messageId: messageId,
+                  filterId: filterId,
+                  notificationUrl: notificationClickUrl,
+                );
+                if (dialogContext.mounted && Navigator.canPop(dialogContext)) {
+                  Navigator.of(dialogContext).pop();
+                }
+                _onNotificationClosed();
+              },
+              child: photo,
+            );
+          }
+
+          return MediaQuery.removePadding(
+            context: dialogContext,
+            removeTop: true,
+            removeBottom: true,
+            removeLeft: true,
+            removeRight: true,
+            child: Material(
+              color: Colors.black,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(child: photo),
+                  Positioned(
+                    top: MediaQuery.paddingOf(context).top + 8,
+                    right: 16,
+                    child: _inAppCloseButton(
+                      templateStyle: templateStyle,
+                      onPressed: () {
+                        trackInAppEvent(
+                          messageId: messageId,
+                          event: "dismissed",
+                          completion: (success) {},
+                        );
+                        Navigator.of(dialogContext).pop();
+                        _onNotificationClosed();
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   void _showFloater(
@@ -1086,29 +1252,39 @@ Future<void> _pollForNotificationData(String userId) async {
           '.preview-wrapper',
           '.pop-up-dimensions'
         ];
-        function attach(node) {
+        function isCtaTarget(el) {
+          return !!(el && el.closest && el.closest(
+            'a, button, input, .cta, .cta-btn, .banner-cta, [data-cta], [onclick]'
+          ));
+        }
+        function attach(node, skipCta) {
           if (!node || node.dataset.mesendEngagementClick === '1') {
             return;
           }
           node.dataset.mesendEngagementClick = '1';
           node.style.cursor = 'pointer';
-          node.onclick = function(e) {
+          node.addEventListener('click', function(e) {
+            if (skipCta && isCtaTarget(e.target)) {
+              return;
+            }
             e.preventDefault();
             e.stopPropagation();
             if (typeof window.handleClick === 'function') {
               window.handleClick('INAPP_OPEN', 'notification_url', cta);
             }
-          };
+          });
         }
         var matched = false;
         selectors.forEach(function(sel) {
           document.querySelectorAll(sel).forEach(function(node) {
             matched = true;
-            attach(node);
+            attach(node, false);
           });
         });
-        if (!matched && $allowFullAreaFallback) {
-          attach(document.body);
+        if ($allowFullAreaFallback) {
+          attach(document.documentElement, true);
+        } else if (!matched) {
+          attach(document.body, true);
         }
       })();
     ''');
@@ -1150,6 +1326,10 @@ Future<void> _pollForNotificationData(String userId) async {
   String _ensureBannerTransparentHtml(String html) {
     const css = '''
 <style id="mesend-banner-overrides">
+  html, body {
+    background: transparent !important;
+    background-color: transparent !important;
+  }
   /* Editor preview chrome: these carry the white page fill and the centering
      that box the banner inside its strip. */
   .preview-wrapper,
@@ -1191,22 +1371,118 @@ Future<void> _pollForNotificationData(String userId) async {
     return '$css$html';
   }
 
+  /// Scale oversized PiP HTML so the full creative fits the WebView
+  /// instead of clipping at the notch and screen edges.
+  static const _pipExpandedFitJavaScript = '''
+(function() {
+  try {
+    var html = document.documentElement;
+    var body = document.body;
+    if (!html || !body) return;
+    html.style.margin = '0';
+    html.style.padding = '0';
+    html.style.width = '100%';
+    html.style.height = '100%';
+    html.style.overflow = 'hidden';
+    html.style.background = '#000';
+    body.style.margin = '0';
+    body.style.overflow = 'hidden';
+    body.style.background = '#000';
+    body.style.transform = 'none';
+    body.style.position = 'static';
+    var images = document.querySelectorAll('img');
+    for (var i = 0; i < images.length; i++) {
+      images[i].style.maxWidth = '100%';
+      images[i].style.maxHeight = '100%';
+      images[i].style.objectFit = 'contain';
+      images[i].style.objectPosition = 'center';
+    }
+    var bw = Math.max(body.scrollWidth, html.scrollWidth, body.offsetWidth);
+    var bh = Math.max(body.scrollHeight, html.scrollHeight, body.offsetHeight);
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    if (!bw || !bh || !vw || !vh) return;
+    var scale = Math.min(vw / bw, vh / bh);
+    if (scale >= 0.999) return;
+    body.style.transformOrigin = 'top left';
+    body.style.transform = 'scale(' + scale + ')';
+    body.style.position = 'absolute';
+    body.style.left = ((vw - bw * scale) / 2) + 'px';
+    body.style.top = ((vh - bh * scale) / 2) + 'px';
+  } catch (e) {}
+})();
+''';
+
   /// Same close control on banner, popup, and bottomsheet: 24px circle, 12px X.
-  Widget _inAppCloseButton({required VoidCallback onPressed}) {
+  /// Colors come from campaign `templateStyle`:
+  /// December: `cross_color`, `cross_bg_color`, `cross_border_color`
+  /// Newer aliases: `close_button_icon_color`, `close_button_background_color`
+  Widget _inAppCloseButton({
+    required VoidCallback onPressed,
+    Map<String, dynamic>? templateStyle,
+  }) {
+    final iconColor = _styleColor(
+      templateStyle,
+      const ['cross_color', 'close_button_icon_color'],
+      Colors.white,
+    );
+    final backgroundColor = _styleColor(
+      templateStyle,
+      const ['cross_bg_color', 'close_button_background_color'],
+      Colors.black54,
+    );
+    final borderColor = _nullableStyleColor(
+      templateStyle,
+      const ['cross_border_color'],
+    );
+
     return Container(
       width: 24,
       height: 24,
-      decoration: const BoxDecoration(
-        color: Colors.black54,
+      decoration: BoxDecoration(
+        color: backgroundColor,
         shape: BoxShape.circle,
+        border: borderColor == null ? null : Border.all(color: borderColor, width: 1),
       ),
       child: IconButton(
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(),
-        icon: const Icon(Icons.close, color: Colors.white, size: 12),
+        icon: Icon(Icons.close, color: iconColor, size: 12),
         onPressed: onPressed,
       ),
     );
+  }
+
+  Color _styleColor(
+    Map<String, dynamic>? style,
+    List<String> keys,
+    Color fallback,
+  ) {
+    return _nullableStyleColor(style, keys) ?? fallback;
+  }
+
+  Color? _nullableStyleColor(Map<String, dynamic>? style, List<String> keys) {
+    if (style == null) return null;
+    for (final key in keys) {
+      final parsed = _parseHexColor(meSendParseString(style[key]));
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  Color? _parseHexColor(String raw) {
+    var hex = raw.trim();
+    if (hex.isEmpty) return null;
+    if (hex.startsWith('0x') || hex.startsWith('0X')) {
+      hex = hex.substring(2);
+    } else if (hex.startsWith('#')) {
+      hex = hex.substring(1);
+    }
+    if (hex.length == 6) hex = 'FF$hex';
+    if (hex.length != 8) return null;
+    final value = int.tryParse(hex, radix: 16);
+    if (value == null) return null;
+    return Color(value);
   }
 
   void _showBanner(
@@ -1217,97 +1493,164 @@ Future<void> _pollForNotificationData(String userId) async {
         Map<String, dynamic>? templateStyle,
         String align = "top",
       }) {
-    if (contentList.isEmpty || contentList.first is! String) {
+    sdkPrint("Show Banner Called");
+
+    String htmlContent = '';
+    String imageUrl = '';
+    for (final item in contentList) {
+      if (item is! String) continue;
+      if (item.contains('<html') || item.contains('<div') || item.contains('<img')) {
+        htmlContent = item;
+        break;
+      }
+      if (item.startsWith('http') &&
+          (item.endsWith('.png') ||
+              item.endsWith('.jpg') ||
+              item.endsWith('.jpeg') ||
+              item.endsWith('.gif') ||
+              item.endsWith('.webp'))) {
+        imageUrl = item;
+        break;
+      }
+    }
+    if (htmlContent.isEmpty && imageUrl.isEmpty && contentList.isNotEmpty && contentList.first is String) {
+      htmlContent = contentList.first as String;
+    }
+    if (htmlContent.isEmpty && imageUrl.isEmpty) {
       sdkPrint("No banner HTML found.");
       return;
     }
 
-    sdkPrint("Show Banner Called");
-
     final notificationClickUrl = _resolveNotificationClickUrl(templateStyle);
-    final htmlContent = _ensureBannerTransparentHtml(
-      (contentList.first as String)
-          .replaceAll('[[ALIGN]]', align == 'bottom' ? 'banner-bottom' : 'banner-top'),
-    );
+    late final Widget contentWidget;
 
-    final controller = WebViewController();
-
-    controller
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0x00000000))
-      ..addJavaScriptChannel(
-        'InAppChannel',
-        onMessageReceived: (JavaScriptMessage message) {
-          _handleJsMessage(message.message, messageId, filterId);
-          if (Navigator.canPop(context)) {
-            Navigator.of(context).pop();
-          }
-          _onNotificationClosed();
-        },
-      )
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onPageFinished: (url) async {
-            await _installInAppHandleClickBridge(controller);
-            await _attachEngagementNotificationClickJs(
-              controller,
-              notificationClickUrl,
-            );
-          },
-          onNavigationRequest: (request) {
-            final url = request.url;
-            if (url.startsWith('http')) {
-              _handleCta(url);
-              return NavigationDecision.prevent;
-            }
-            return NavigationDecision.navigate;
-          },
+    if (htmlContent.isNotEmpty) {
+      final preparedHtml = _ensureBannerTransparentHtml(
+        htmlContent.replaceAll(
+          '[[ALIGN]]',
+          align == 'bottom' ? 'banner-bottom' : 'banner-top',
         ),
-      )
-      ..loadHtmlString(htmlContent);
+      );
+      late final PlatformWebViewControllerCreationParams params;
+      if (Platform.isIOS) {
+        params = WebKitWebViewControllerCreationParams(
+          allowsInlineMediaPlayback: true,
+        );
+      } else {
+        params = const PlatformWebViewControllerCreationParams();
+      }
+      final controller = WebViewController.fromPlatformCreationParams(params);
+      controller
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(const Color(0x00000000))
+        ..addJavaScriptChannel(
+          'InAppChannel',
+          onMessageReceived: (JavaScriptMessage message) {
+            _handleJsMessage(message.message, messageId, filterId);
+            if (Navigator.canPop(context)) {
+              Navigator.of(context).pop();
+            }
+            _onNotificationClosed();
+          },
+        )
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onPageFinished: (url) async {
+              await _installInAppHandleClickBridge(controller);
+              await _attachEngagementNotificationClickJs(
+                controller,
+                notificationClickUrl,
+                allowFullAreaFallback: true,
+              );
+            },
+            onNavigationRequest: (request) {
+              final url = request.url;
+              if (url.startsWith('http')) {
+                _handleCta(url);
+                return NavigationDecision.prevent;
+              }
+              return NavigationDecision.navigate;
+            },
+          ),
+        )
+        ..loadHtmlString(preparedHtml);
+      contentWidget = WebViewWidget(controller: controller);
+    } else {
+      final imageWidget = Image.network(
+        imageUrl,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (context, error, stackTrace) =>
+            const Center(child: Text("Failed to load image")),
+      );
+      if (notificationClickUrl.isNotEmpty) {
+        contentWidget = GestureDetector(
+          onTap: () async {
+            await _handleEngagementNotificationClick(
+              messageId: messageId,
+              filterId: filterId,
+              notificationUrl: notificationClickUrl,
+            );
+            if (Navigator.canPop(context)) {
+              Navigator.of(context).pop();
+            }
+            _onNotificationClosed();
+          },
+          child: imageWidget,
+        );
+      } else {
+        contentWidget = imageWidget;
+      }
+    }
 
     sdkPrint("show banner");
 
     showDialog(
       context: context,
+      useSafeArea: false,
       barrierDismissible: true,
       barrierColor: Colors.transparent,
-      builder: (context) => Align(
-        alignment: align == 'bottom' ? Alignment.bottomCenter : Alignment.topCenter,
-        child: Container(
-          height: 100,
-          width: MediaQuery.of(context).size.width,
-          margin: const EdgeInsets.symmetric(horizontal: 8),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Stack(
-              children: [
-                SizedBox.expand(
-                  child: WebViewWidget(controller: controller),
+      builder: (dialogContext) {
+        final safe = MediaQuery.paddingOf(dialogContext);
+        final isBottom = align == 'bottom';
+        return Material(
+          type: MaterialType.transparency,
+          child: Stack(
+            children: [
+              Positioned(
+                top: isBottom ? null : safe.top,
+                bottom: isBottom ? safe.bottom : null,
+                left: 0,
+                right: 0,
+                height: 100,
+                child: Stack(
+                  children: [
+                    Positioned.fill(child: contentWidget),
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: _inAppCloseButton(
+                        templateStyle: templateStyle,
+                        onPressed: () {
+                          trackInAppEvent(
+                            messageId: messageId,
+                            event: "dismissed",
+                            completion: (success) {},
+                          );
+                          Navigator.of(dialogContext).pop();
+                          _onNotificationClosed();
+                        },
+                      ),
+                    ),
+                  ],
                 ),
-                // Close button
-                Positioned(
-                  top: 4,
-                  right: 4,
-                  child: _inAppCloseButton(
-                    onPressed: () {
-                      trackInAppEvent(
-                        messageId: messageId,
-                        event: "dismissed",
-                        completion: (success) {},
-                      );
-                      Navigator.of(context).pop();
-                      _onNotificationClosed();
-                    },
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ),
-      ),
+        );
+      },
     );
-
   }
 
 
@@ -1317,6 +1660,7 @@ Future<void> _pollForNotificationData(String userId) async {
     String filterId,
     BuildContext context, {
     Map<String, dynamic>? templateStyle,
+    bool containCreative = false,
   }) {
     String htmlContent = '';
     String imageUrl = '';
@@ -1384,6 +1728,9 @@ Future<void> _pollForNotificationData(String userId) async {
                 notificationClickUrl,
                 allowFullAreaFallback: true,
               );
+              if (containCreative) {
+                await controller.runJavaScript(_pipExpandedFitJavaScript);
+              }
 
               // Autoplay video fix
               await controller.runJavaScript('''
@@ -1441,7 +1788,8 @@ Future<void> _pollForNotificationData(String userId) async {
     } else {
       final imageWidget = Image.network(
         imageUrl,
-        fit: BoxFit.cover,
+        fit: containCreative ? BoxFit.contain : BoxFit.cover,
+        alignment: Alignment.center,
         width: double.infinity,
         height: double.infinity,
         errorBuilder: (context, error, stackTrace) =>
@@ -1476,6 +1824,7 @@ Future<void> _pollForNotificationData(String userId) async {
       barrierColor: Colors.black,
       builder: (BuildContext dialogContext) {
         final size = MediaQuery.sizeOf(dialogContext);
+        final safe = MediaQuery.paddingOf(dialogContext);
         return Dialog.fullscreen(
           backgroundColor: Colors.black,
           child: SizedBox(
@@ -1485,12 +1834,23 @@ Future<void> _pollForNotificationData(String userId) async {
               fit: StackFit.expand,
               children: [
                 Positioned.fill(
-                  child: contentWidget,
+                  child: Padding(
+                    padding: containCreative
+                        ? EdgeInsets.fromLTRB(
+                            safe.left,
+                            safe.top,
+                            safe.right,
+                            safe.bottom,
+                          )
+                        : EdgeInsets.zero,
+                    child: contentWidget,
+                  ),
                 ),
               Positioned(
                 top: MediaQuery.paddingOf(dialogContext).top + 8,
                 right: 16,
                 child: _inAppCloseButton(
+                  templateStyle: templateStyle,
                   onPressed: () {
                     trackInAppEvent(
                       messageId: messageId,
@@ -1699,6 +2059,7 @@ Future<void> _pollForNotificationData(String userId) async {
                     top: 8,
                     right: 8,
                     child: _inAppCloseButton(
+                      templateStyle: templateStyle,
                       onPressed: () {
                         trackInAppEvent(
                           messageId: messageId,

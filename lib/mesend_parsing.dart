@@ -209,11 +209,32 @@ class MeSendTrackNotificationArgs {
     required this.token,
     required this.event,
     this.ctaId,
+    this.buttonId,
   });
 
   final String token;
   final String event;
   final String? ctaId;
+  final String? buttonId;
+}
+
+/// True when native code already posted this notification track.
+///
+/// iOS records the CTA from the notification response while the Dart isolate
+/// may still be paused. The later method-channel call must not post it again.
+bool meSendNotificationTrackHandledNatively(dynamic arguments) {
+  final map = meSendCoerceMap(arguments);
+  if (map == null) {
+    return false;
+  }
+  final flag = map['nativeTracked'];
+  if (flag is bool) {
+    return flag;
+  }
+  if (flag is String) {
+    return flag.toLowerCase() == 'true';
+  }
+  return false;
 }
 
 /// Validates native `trackNotification` arguments without throwing.
@@ -231,14 +252,19 @@ MeSendTrackNotificationArgs? meSendParseTrackNotificationArgs(dynamic arguments)
     return null;
   }
 
-  final ctaRaw = map['ctaId'];
+  final ctaRaw = map['ctaId'] ?? map['cta_id'];
   final ctaId = ctaRaw == null
       ? null
       : meSendParseString(ctaRaw).trim();
+  final buttonRaw = map['button_id'] ?? map['buttonId'];
+  final buttonId = buttonRaw == null
+      ? null
+      : meSendParseString(buttonRaw).trim();
   return MeSendTrackNotificationArgs(
     token: token,
     event: event,
     ctaId: ctaId != null && ctaId.isNotEmpty ? ctaId : null,
+    buttonId: buttonId != null && buttonId.isNotEmpty ? buttonId : null,
   );
 }
 
@@ -402,6 +428,32 @@ const List<String> _meSendReferrerLinkKeys = [
   'url',
   'click_action',
 ];
+
+/// Body-tap destination. Does not use `url1`/`url2`/`url3` (those are CTA buttons).
+String meSendResolveNotificationOpenUrl(Map<String, dynamic>? data) {
+  if (data == null || data.isEmpty) return '';
+  const keys = [
+    'notification_url',
+    'notificationUrl',
+    'deeplink',
+    'deep_link',
+    'deepLink',
+    'click_url',
+    'clickUrl',
+    'landing_url',
+    'landingUrl',
+    'link',
+    'url',
+  ];
+  for (final key in keys) {
+    final value = meSendParseString(data[key]).trim();
+    if (value.isEmpty) continue;
+    if (value.contains('://') || value.startsWith('/')) {
+      return value;
+    }
+  }
+  return '';
+}
 
 /// Attribution pieces resolved from a deep link or a notification payload.
 class MeSendReferrerFields {
@@ -595,6 +647,75 @@ Map<String, dynamic> meSendResolveEventReferrer({
     messageId: fields.messageId,
     clickToken: fields.clickToken,
   );
+}
+
+/// Identity fields for `POST /pushapp/api/v1/notification/push/track`
+/// (CTA and open). [contact_id] is `${userId}_${deviceId}`.
+///
+/// [userId] is the profile code. Empty values are omitted.
+Map<String, dynamic> meSendPushTrackIdentityFields({
+  required String userId,
+  required String deviceId,
+  String? pId,
+}) {
+  final uid = userId.trim();
+  final did = deviceId.trim();
+  final fields = <String, dynamic>{};
+  if (uid.isNotEmpty) {
+    fields['user_id'] = uid;
+  }
+  if (did.isNotEmpty) {
+    fields['device_id'] = did;
+  }
+  if (uid.isNotEmpty && did.isNotEmpty) {
+    fields['contact_id'] = '${uid}_$did';
+  }
+  final profileId = (pId ?? '').trim();
+  if (profileId.isNotEmpty) {
+    fields['p_id'] = profileId;
+  }
+  return fields;
+}
+
+/// Body for `POST /pushapp/api/v1/notification/push/track`.
+/// `data` for push track. CTA always sends both template keys.
+Map<String, dynamic> meSendPushTrackData({
+  required String event,
+  String? ctaId,
+  String? buttonId,
+}) {
+  if (event.trim() != 'cta') {
+    return <String, dynamic>{};
+  }
+  return <String, dynamic>{
+    'ctaId': (ctaId ?? '').trim(),
+    'button_id': (buttonId ?? '').trim(),
+  };
+}
+
+Map<String, dynamic> meSendPushTrackRequestBody({
+  required String token,
+  required String event,
+  String? ctaId,
+  String? buttonId,
+  String userId = '',
+  String deviceId = '',
+  String pId = '',
+}) {
+  return <String, dynamic>{
+    't': token,
+    'event': event,
+    ...meSendPushTrackIdentityFields(
+      userId: userId,
+      deviceId: deviceId,
+      pId: pId,
+    ),
+    'data': meSendPushTrackData(
+      event: event,
+      ctaId: ctaId,
+      buttonId: buttonId,
+    ),
+  };
 }
 
 /// Body for `POST /pushapp/api/v1/event`.
