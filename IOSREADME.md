@@ -9,6 +9,7 @@ This document covers **optional** native iOS targets for rich push, custom notif
 | Capability | Required for basic PushApp SDK? | Minimum iOS | Xcode targets |
 |------------|--------------------------------|-------------|---------------|
 | FCM/APNs push, foreground tray, in-app messages, events | **Yes** | **15.0** | **Runner** only |
+| Dashboard CTA buttons (1–3 buttons) | No — opt in with `ensureInitialized(iosNotificationActions: true)`, see [README.md §1.5](README.md#notification-action-buttons-ios) | 15.0 | **Runner** only (no extension needed) |
 | Mutable push payload (download images, modify content before display) | No | 15.0 | + **Notification Service Extension (NSE)** |
 | Custom expanded notification UI (long-look) | No | 15.0 | + **Notification Content Extension** |
 | Live Activity / Dynamic Island from push | No | **16.1** | + **Widget Extension (Live Activity)**; NSE recommended to start activities from push |

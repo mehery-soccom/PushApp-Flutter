@@ -10,5 +10,8 @@
             android:name=".CTATrackingActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver
+            android:name=".CarouselNotificationReceiver"
+            android:exported="false" />
     </application>
 </manifest>

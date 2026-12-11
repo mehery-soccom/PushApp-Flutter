@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import io.flutter.embedding.engine.FlutterEngineCache
 
 class CTATrackingActivity : Activity() {
 
@@ -25,13 +26,27 @@ class CTATrackingActivity : Activity() {
             else -> "opened"
         }
         val ctaIdForTrack = if (eventType == "cta") ctaId else null
+        val buttonId = intent.getStringExtra("button_id")
 
         if (!clickToken.isNullOrEmpty()) {
+            val flutterRunning =
+                FlutterEngineCache.getInstance().get(packageName) != null ||
+                    FlutterEngineCache.getInstance().get("default") != null
+            if (!flutterRunning) {
+                PushTrackNativeClient.postTrack(
+                    context = this,
+                    token = clickToken,
+                    event = eventType,
+                    ctaId = ctaIdForTrack,
+                    buttonId = if (eventType == "cta") (buttonId ?: ctaId) else null,
+                )
+            }
             MeherySenderNativeBridge.emitNotificationTrackEvent(
                 this,
                 clickToken,
                 eventType,
                 ctaIdForTrack,
+                nativeTracked = !flutterRunning,
             )
         }
 

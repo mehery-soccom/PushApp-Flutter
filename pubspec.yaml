@@ -51,6 +51,8 @@ flutter:
       android:
         package: com.mehery.sender
         pluginClass: MeherySenderPlugin
+      ios:
+        pluginClass: MeherySenderPlugin
 
   assets:
     - assets/layouts/

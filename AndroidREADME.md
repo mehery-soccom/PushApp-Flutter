@@ -9,9 +9,10 @@ Android support is delivered as a **Flutter plugin** — no manual Kotlin copy i
 | Component | Purpose |
 |-----------|---------|
 | `MeherySenderPlugin` | Auto-registered; wires method + event channels |
-| `mehery_channel` | Native → Dart: `ping`, `trackNotification` |
+| `mehery_channel` | Native ↔ Dart: `ping`, `trackNotification`; Dart → Native: `showCarouselPush` |
 | `mesend_event_channel` | CTA / open events → Dart `track()` |
 | `CTATrackingActivity` | Notification action handling (merged manifest) |
+| `CarouselNotificationReceiver` | Multi-image carousel tray (bar crop, page dots, auto-advance); merged manifest |
 | `CustomNotificationService` | Helper for styled tray layouts (invoked from native code paths) |
 | `LiveActivityMessagingService` | **Not** registered for FCM by default (see below) |
 

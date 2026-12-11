@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- **Android carousel push tray** — multi-image FCM payloads (two or more image URLs in `images`, `carousel_images`, `image1`…, etc.) render a native tray notification with banner crop, **page dots**, auto-advance, and up to three CTA buttons. No host-app Kotlin or manifest changes: the plugin merges `CarouselNotificationReceiver` and the Dart FCM handler calls `showCarouselPush` on `mehery_channel`. Optional host `LiveActivityMessagingService` (README §1.4) uses the same parser.
+- **iOS notification action buttons** — opt in with `MeSendPushNotificationDisplay.ensureInitialized(iosNotificationActions: true)`. The SDK registers every dashboard button group on iOS, including the new single-button **Pay Now** (`PAY_NOW_CATEGORY`) and **Complete Now** (`COMPLETE_NOW_CATEGORY`), and handles taps: `cta` push track plus opening `url{n}`. Categories registered by the host app are kept.
+- **iOS plugin** — the package now includes a small iOS plugin (`MeherySenderPlugin`) that registers the categories. Run `pod install` after upgrading.
+
+### Migration
+
+1. Run `cd ios && pod install`.
+2. To show dashboard buttons on iOS, pass `iosNotificationActions: true` and use `firebase_messaging` 16.4.0 or newer.
+3. If your `AppDelegate.swift` already registers the categories and handles button taps, leave the flag off. Nothing changes for you.
+
 ---
 
 ## [0.1.19] - 2026-12-04

@@ -1159,6 +1159,82 @@ void main() {
     });
   });
 
+  group('iOS notification actions', () {
+    test('resolves a single-button payload by action id', () {
+      final action = meSendResolveIosNotificationAction(
+        {
+          'title1': 'Pay Now',
+          'action1': 'PUSHAPP_PAY_NOW',
+          'url1': 'https://example.com/pay',
+        },
+        'PUSHAPP_PAY_NOW',
+        category: 'PAY_NOW_CATEGORY',
+      );
+      expect(action, isNotNull);
+      expect(action!.slot, 'action1');
+      expect(action.title, 'Pay Now');
+      expect(action.actionId, 'PUSHAPP_PAY_NOW');
+      expect(action.url, 'https://example.com/pay');
+    });
+
+    test('resolves the second payload button', () {
+      final action = meSendResolveIosNotificationAction(
+        {
+          'title1': 'Yes',
+          'action1': 'PUSHAPP_YES',
+          'url1': 'https://example.com/yes',
+          'title2': 'No',
+          'action2': 'PUSHAPP_NO',
+          'url2': 'https://example.com/no',
+        },
+        'PUSHAPP_NO',
+      );
+      expect(action!.slot, 'action2');
+      expect(action.url, 'https://example.com/no');
+    });
+
+    test('falls back to the category definition when titles are missing', () {
+      final action = meSendResolveIosNotificationAction(
+        {'url1': 'https://example.com/form'},
+        'PUSHAPP_COMPLETE_NOW',
+        category: 'COMPLETE_NOW_CATEGORY',
+      );
+      expect(action!.title, 'Complete Now');
+      expect(action.actionId, 'PUSHAPP_COMPLETE_NOW');
+      expect(action.url, 'https://example.com/form');
+    });
+
+    test('uses the requested category for shared action ids', () {
+      final action = meSendResolveIosNotificationAction(
+        {'url3': 'https://example.com/later'},
+        'PUSHAPP_LATER',
+        category: 'THREE_TRANSACTION_CATEGORY',
+      );
+      expect(action!.slot, 'action3');
+      expect(action.url, 'https://example.com/later');
+    });
+
+    test('returns null for unknown action ids', () {
+      expect(
+        meSendResolveIosNotificationAction({}, 'UNKNOWN_ACTION'),
+        isNull,
+      );
+    });
+
+    test('dashboard categories have unique ids and serialize for iOS', () {
+      final ids = meSendDashboardNotificationCategories.map((c) => c.id);
+      expect(ids.toSet().length, ids.length);
+      final payNow = meSendDashboardNotificationCategories
+          .firstWhere((c) => c.id == 'PAY_NOW_CATEGORY');
+      expect(payNow.toMap(), {
+        'id': 'PAY_NOW_CATEGORY',
+        'actions': [
+          {'id': 'PUSHAPP_PAY_NOW', 'title': 'Pay Now'},
+        ],
+      });
+    });
+  });
+
   group('CTA URL allowlist', () {
     tearDown(() {
       meherySenderCtaUrlAllowedHosts = [];
@@ -1221,6 +1297,34 @@ void main() {
 
       pushApp.setInAppNotification(navKey.currentContext!);
       expect(navKey.currentContext!.mounted, isTrue);
+    });
+  });
+
+  group('carousel image parsing', () {
+    test('meSendParseCarouselImageUrls parses JSON array', () {
+      final urls = meSendParseCarouselImageUrls({
+        'images': '["https://a.com/1.png","https://a.com/2.png"]',
+      });
+      expect(urls, hasLength(2));
+      expect(urls.first, 'https://a.com/1.png');
+    });
+
+    test('meSendParseCarouselImageUrls parses numbered keys', () {
+      final urls = meSendParseCarouselImageUrls({
+        'image1': 'https://a.com/1.png',
+        'image2': 'https://a.com/2.png',
+      });
+      expect(urls, hasLength(2));
+    });
+
+    test('meSendParseCarouselImageUrls parses List values', () {
+      final urls = meSendParseCarouselImageUrls({
+        'images': [
+          'https://a.com/1.png',
+          'https://a.com/2.png',
+        ],
+      });
+      expect(urls, hasLength(2));
     });
   });
 

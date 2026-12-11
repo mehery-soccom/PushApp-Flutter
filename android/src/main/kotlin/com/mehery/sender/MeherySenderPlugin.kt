@@ -18,6 +18,7 @@ import java.net.URL
 
 class MeherySenderPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var liveActivityChannel: MethodChannel
+    private lateinit var methodChannel: MethodChannel
     private lateinit var applicationContext: Context
     private lateinit var customNotificationService: CustomNotificationService
     private lateinit var notificationManager: NotificationManager
@@ -30,12 +31,19 @@ class MeherySenderPlugin : FlutterPlugin, MethodCallHandler {
             applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         ensureNotificationChannel()
+        CarouselNotificationReceiver.stopRepeats(applicationContext)
 
         liveActivityChannel = MethodChannel(
             binding.binaryMessenger,
             LIVE_ACTIVITY_CHANNEL,
         )
         liveActivityChannel.setMethodCallHandler(this)
+
+        methodChannel = MethodChannel(
+            binding.binaryMessenger,
+            METHOD_CHANNEL,
+        )
+        methodChannel.setMethodCallHandler(this)
 
         val eventChannel = EventChannel(binding.binaryMessenger, EVENT_CHANNEL)
         mesendEventChannel = MesendEventChannel(applicationContext).also {
@@ -45,11 +53,14 @@ class MeherySenderPlugin : FlutterPlugin, MethodCallHandler {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         liveActivityChannel.setMethodCallHandler(null)
+        methodChannel.setMethodCallHandler(null)
         mesendEventChannel = null
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            METHOD_SET_PUSH_TRACK_CONFIG -> handleSetPushTrackConfig(call, result)
+            METHOD_SHOW_CAROUSEL_PUSH -> handleShowCarouselPush(call, result)
             "showLiveActivity" -> handleShowLiveActivity(call, result)
             "endLiveActivity" -> {
                 val activityId = call.arguments as String
@@ -69,6 +80,74 @@ class MeherySenderPlugin : FlutterPlugin, MethodCallHandler {
             }
             "testDirectImageLoading" -> handleTestDirectImageLoading(call.arguments as String, result)
             else -> result.notImplemented()
+        }
+    }
+
+  @Suppress("UNCHECKED_CAST")
+    private fun handleSetPushTrackConfig(call: MethodCall, result: Result) {
+        try {
+            val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+            PushTrackNativeStore.saveConfig(
+                context = applicationContext,
+                trackApiUrl = args["trackApiUrl"] as? String,
+                userId = args["user_id"] as? String,
+                deviceId = args["device_id"] as? String,
+                pId = args["p_id"] as? String,
+                appId = args["app_id"] as? String,
+                appSecret = args["app_secret"] as? String,
+            )
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("TRACK_CONFIG_ERROR", e.message, null)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun handleShowCarouselPush(call: MethodCall, result: Result) {
+        try {
+            val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+            val title = (args["title"] as? String)?.takeIf { it.isNotEmpty() } ?: "Notification"
+            val body = (args["body"] as? String)?.takeIf { it.isNotEmpty() } ?: title
+            val clickToken = args["clickToken"] as? String
+            val clickUrl = args["clickUrl"] as? String
+            val channelId = (args["channelId"] as? String)?.takeIf { it.isNotEmpty() }
+                ?: CarouselNotificationReceiver.DEFAULT_CHANNEL_ID
+
+            val images = when (val raw = args["images"]) {
+                is List<*> -> raw.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
+                else -> emptyList()
+            }
+            if (images.isEmpty()) {
+                result.error("INVALID_IMAGES", "At least one image URL is required", null)
+                return
+            }
+
+            val rawData = (args["data"] as? Map<*, *>)?.mapNotNull { entry ->
+                val key = entry.key?.toString() ?: return@mapNotNull null
+                val value = entry.value?.toString() ?: return@mapNotNull null
+                key to value
+            }?.toMap() ?: emptyMap()
+
+            val buttons = if (rawData.isEmpty()) {
+                emptyList()
+            } else {
+                CarouselPushParser.parseCarouselCtaButtons(rawData)
+            }
+
+            CarouselNotificationReceiver.storeCarouselState(
+                context = applicationContext,
+                title = title,
+                body = body,
+                clickToken = clickToken,
+                images = images,
+                clickUrl = clickUrl ?: CarouselPushParser.resolveNotificationOpenUrl(rawData),
+                ctaButtons = buttons,
+                channelId = channelId,
+            )
+            CarouselNotificationReceiver.showInitial(applicationContext)
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("CAROUSEL_ERROR", e.message, null)
         }
     }
 
@@ -177,6 +256,8 @@ class MeherySenderPlugin : FlutterPlugin, MethodCallHandler {
         const val METHOD_CHANNEL = "mehery_channel"
         const val METHOD_PING = "ping"
         const val METHOD_TRACK_NOTIFICATION = "trackNotification"
+        const val METHOD_SET_PUSH_TRACK_CONFIG = "setPushTrackConfig"
+        const val METHOD_SHOW_CAROUSEL_PUSH = "showCarouselPush"
 
         const val LIVE_ACTIVITY_CHANNEL_ID = "live_activity_channel"
     }

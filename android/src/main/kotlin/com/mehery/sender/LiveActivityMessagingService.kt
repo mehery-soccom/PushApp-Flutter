@@ -46,18 +46,38 @@ class LiveActivityMessagingService : FirebaseMessagingService() {
         try {
             val clickToken = remoteMessage.data["click_token"]
 
-            if (remoteMessage.data.containsKey("message1") &&
-                remoteMessage.data.containsKey("message2") &&
-                remoteMessage.data.containsKey("message3")
+            val data = remoteMessage.data
+
+            if (data.containsKey("message1") &&
+                data.containsKey("message2") &&
+                data.containsKey("message3")
             ) {
-                handleLiveActivityNotification(remoteMessage.data)
+                handleLiveActivityNotification(data)
             } else {
-                val title = remoteMessage.data["title"] ?: "Notification"
-                val message = remoteMessage.data["body"] ?: "You have a new message"
-                val title1 = remoteMessage.data["title1"]
-                val url1 = remoteMessage.data["url1"]
-                val title2 = remoteMessage.data["title2"]
-                val url2 = remoteMessage.data["url2"]
+                val carouselImages = CarouselPushParser.parseCarouselImages(data)
+                if (carouselImages.size > 1) {
+                    val title = data["title"] ?: "Notification"
+                    val message = data["body"] ?: "You have a new message"
+                    CarouselNotificationReceiver.storeCarouselState(
+                        context = this,
+                        title = title,
+                        body = message,
+                        clickToken = clickToken,
+                        images = carouselImages,
+                        clickUrl = CarouselPushParser.resolveNotificationOpenUrl(data),
+                        ctaButtons = CarouselPushParser.parseCarouselCtaButtons(data),
+                        channelId = CarouselNotificationReceiver.DEFAULT_CHANNEL_ID,
+                    )
+                    CarouselNotificationReceiver.showInitial(this)
+                    return
+                }
+
+                val title = data["title"] ?: "Notification"
+                val message = data["body"] ?: "You have a new message"
+                val title1 = data["title1"]
+                val url1 = data["url1"]
+                val title2 = data["title2"]
+                val url2 = data["url2"]
 
                 val notificationManager =
                     getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -79,15 +99,15 @@ class LiveActivityMessagingService : FirebaseMessagingService() {
                     .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle(title)
                     .setContentText(message)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
 
                 val imageUrl =
-                    remoteMessage.data["image"]
-                        ?: remoteMessage.data["imageUrl"]
-                        ?: remoteMessage.data["big_image"]
+                    data["image"]
+                        ?: data["imageUrl"]
+                        ?: data["big_image"]
                         ?: remoteMessage.notification?.imageUrl?.toString()
+                var heroBitmap: android.graphics.Bitmap? = null
                 imageUrl?.let { image ->
                     try {
                         val url = URL(image)
@@ -97,11 +117,8 @@ class LiveActivityMessagingService : FirebaseMessagingService() {
                         connection.readTimeout = 15000
                         connection.connect()
                         val inputStream = connection.inputStream
-                        val bitmap = BitmapFactory.decodeStream(inputStream)
-                        if (bitmap != null) {
-                            // Keep BigText so the shade shows ▼ and the full body.
-                            builder.setLargeIcon(bitmap)
-                        } else {
+                        heroBitmap = BitmapFactory.decodeStream(inputStream)
+                        if (heroBitmap == null) {
                             Log.w(tag, "Image decode returned null for: $image")
                         }
                         inputStream.close()
@@ -109,11 +126,23 @@ class LiveActivityMessagingService : FirebaseMessagingService() {
                         Log.e(tag, "Image load failed for $image: ${e.message}")
                     }
                 }
+                if (heroBitmap != null) {
+                    builder.setStyle(
+                        NotificationCompat.BigPictureStyle()
+                            .bigPicture(heroBitmap)
+                            .bigLargeIcon(null as android.graphics.Bitmap?),
+                    )
+                    builder.setLargeIcon(heroBitmap)
+                } else {
+                    builder.setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                }
 
+                val openUrl = CarouselPushParser.resolveNotificationOpenUrl(data)
                 val openIntent = Intent(this, CTATrackingActivity::class.java).apply {
                     putExtra("click_token", clickToken)
                     putExtra("notification_id", notificationId)
                     putExtra(EXTRA_TRACK_EVENT, TRACK_EVENT_OPEN)
+                    putExtra("cta_url", openUrl)
                 }
                 val openPendingIntent = PendingIntent.getActivity(
                     this,

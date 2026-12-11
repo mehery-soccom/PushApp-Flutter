@@ -109,6 +109,7 @@ Future<void> track(Map<String, dynamic> event) async {
     sdkPrint('Started Load');
 
     setupMethodChannelHandler();
+    unawaited(_publishPushTrackConfigToNative());
     await _loadDeviceRegistrationState();
     final prefs = await SharedPreferences.getInstance();
     userId = prefs.getString('user_id') ?? '';
@@ -184,6 +185,7 @@ Future<void> track(Map<String, dynamic> event) async {
 
       if (_deviceRegistered) {
         _scheduleAppOpen();
+        await _flushPendingNotificationTracks();
       }
       return _deviceRegistered;
     } catch (e) {
@@ -297,6 +299,12 @@ Future<void> track(Map<String, dynamic> event) async {
       return;
     }
     if (!_ensureDeviceRegistered('trackNotificationEvent')) {
+      _enqueuePendingNotificationTrack(
+        token: normalizedToken,
+        event: normalizedEvent,
+        ctaId: ctaId,
+        buttonId: buttonId,
+      );
       return;
     }
     final url = Uri.parse('$serverUrl/pushapp/api/v1/notification/push/track');
@@ -394,6 +402,7 @@ Future<void> track(Map<String, dynamic> event) async {
         sdkPrint("guest_id: $guestId");
         sdkPrint("Token sent successfully!");
         await _markDeviceRegistered();
+        await _flushPendingNotificationTracks();
       } else {
         sdkPrint("Failed to send token: ${response.body}");
         throw Exception("Failed to send token: ${response.body}");
@@ -1089,21 +1098,75 @@ Future<void> ping() async {
     return (userId: userId, deviceId: deviceId, pId: pId);
   }
 
-  Future<void> _publishTrackIdentityToNative(
-    ({String userId, String deviceId, String pId}) identity,
-  ) async {
-    final payload = <String, String>{
-      if (identity.userId.isNotEmpty) 'user_id': identity.userId,
-      if (identity.deviceId.isNotEmpty) 'device_id': identity.deviceId,
-      if (identity.pId.isNotEmpty) 'p_id': identity.pId,
-    };
-    if (payload.isEmpty) {
+  Future<void> _publishPushTrackConfigToNative() async {
+    if (!Platform.isAndroid) {
       return;
     }
     try {
-      await const MethodChannel('com.mehery.admin/live_activity')
-          .invokeMethod('setPushTrackIdentity', payload);
+      final identity = await _pushTrackIdentity();
+      await PushappBase._channel.invokeMethod<void>('setPushTrackConfig', {
+        'trackApiUrl': '$serverUrl/pushapp/api/v1/notification/push/track',
+        if (identity.userId.isNotEmpty) 'user_id': identity.userId,
+        if (identity.deviceId.isNotEmpty) 'device_id': identity.deviceId,
+        if (identity.pId.isNotEmpty) 'p_id': identity.pId,
+        if (appId.trim().isNotEmpty) 'app_id': appId.trim(),
+        if (appSecret.trim().isNotEmpty) 'app_secret': appSecret.trim(),
+      });
     } catch (_) {}
+  }
+
+  Future<void> _publishTrackIdentityToNative(
+    ({String userId, String deviceId, String pId}) identity,
+  ) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    await _publishPushTrackConfigToNative();
+  }
+
+  final List<
+      ({
+        String token,
+        String event,
+        String? ctaId,
+        String? buttonId,
+      })> _pendingNotificationTracks = [];
+
+  void _enqueuePendingNotificationTrack({
+    required String token,
+    required String event,
+    String? ctaId,
+    String? buttonId,
+  }) {
+    _pendingNotificationTracks.add((
+      token: token,
+      event: event,
+      ctaId: ctaId,
+      buttonId: buttonId,
+    ));
+    sdkPrint(
+      'PushApp: queued notification track ($event) until device registers '
+      '(pending=${_pendingNotificationTracks.length})',
+    );
+  }
+
+  Future<void> _flushPendingNotificationTracks() async {
+    if (_pendingNotificationTracks.isEmpty) {
+      return;
+    }
+    final pending =
+        List<({String token, String event, String? ctaId, String? buttonId})>.from(
+          _pendingNotificationTracks,
+        );
+    _pendingNotificationTracks.clear();
+    for (final item in pending) {
+      await trackNotificationEvent(
+        item.token,
+        item.event,
+        ctaId: item.ctaId,
+        buttonId: item.buttonId,
+      );
+    }
   }
 
   static const _key = "persistent_device_id";
@@ -1225,9 +1288,12 @@ Future<void> ping() async {
       sourceType: sourceType,
     );
     _scheduleAppOpen(eventReferrer: referrer, immediate: true);
+    final resolvedFromMap = meSendResolveNotificationOpenUrl(map).trim();
     final openUrl = trimmedLink.isNotEmpty
         ? trimmedLink
-        : meSendResolveNotificationOpenUrl(map);
+        : (resolvedFromMap.isNotEmpty
+            ? resolvedFromMap
+            : (meSendFirstReferrerLink(map) ?? '').trim());
     if (openUrl.isNotEmpty) {
       unawaited(meSendOpenNotificationClickUrl(openUrl));
     }

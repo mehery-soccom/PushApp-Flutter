@@ -762,3 +762,105 @@ bool meSendShouldUploadRotatedToken({
   final nextFcm = (nextFcmToken ?? '').trim();
   return nextFcm.isNotEmpty && storedFcm != nextFcm;
 }
+
+/// Image URLs for native Android/iOS carousel tray.
+List<String> meSendParseCarouselImageUrls(Map<String, dynamic> data) {
+  final urls = <String>{};
+
+  void collect(dynamic value) {
+    if (value == null) return;
+    if (value is List) {
+      for (final item in value) {
+        collect(item);
+      }
+      return;
+    }
+    if (value is Map) return;
+    final text = value.toString().trim();
+    if (text.isEmpty) return;
+    final parsed = _meSendParseArrayLikeUrls(text);
+    if (parsed.isNotEmpty) {
+      urls.addAll(parsed);
+    } else if (_meSendLooksLikeHttpUrl(text)) {
+      urls.add(text);
+    }
+  }
+
+  const keyCandidates = [
+    'images',
+    'image_urls',
+    'imageUrls',
+    'imageUrl',
+    'image_url',
+    'image',
+    'carousel_images',
+    'carouselImages',
+    'mesend_carousel_urls',
+  ];
+  for (final key in keyCandidates) {
+    collect(data[key]);
+  }
+
+  final numbered = RegExp(
+    r'^image(?:_url)?_?(\d+)$',
+    caseSensitive: false,
+  );
+  for (final entry in data.entries) {
+    if (!numbered.hasMatch(entry.key.toString())) continue;
+    collect(entry.value);
+  }
+
+  return urls.take(3).toList(growable: false);
+}
+
+List<String> _meSendParseArrayLikeUrls(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return const [];
+
+  var normalized = _meSendDecodePushField(trimmed);
+  if (normalized.startsWith('[') && normalized.endsWith(']')) {
+    try {
+      final decoded = jsonDecode(normalized);
+      if (decoded is List) {
+        return decoded
+            .map((e) => _meSendDecodePushField(e.toString()).trim())
+            .where(_meSendLooksLikeHttpUrl)
+            .toList(growable: false);
+      }
+    } catch (_) {
+      // Fall through.
+    }
+  }
+
+  if (normalized.contains(',') ||
+      normalized.contains('|') ||
+      normalized.contains(';')) {
+    return normalized
+        .split(RegExp(r'[,|;]'))
+        .map((part) => _meSendDecodePushField(part).trim())
+        .where(_meSendLooksLikeHttpUrl)
+        .toList(growable: false);
+  }
+
+  return _meSendLooksLikeHttpUrl(normalized) ? [normalized] : const [];
+}
+
+String _meSendDecodePushField(String raw) {
+  var value = raw.trim();
+  for (var i = 0; i < 3; i++) {
+    if ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.substring(1, value.length - 1).trim();
+    }
+  }
+  try {
+    return Uri.decodeComponent(value);
+  } catch (_) {
+    return value;
+  }
+}
+
+bool _meSendLooksLikeHttpUrl(String value) {
+  final v = value.trim().toLowerCase();
+  return v.startsWith('http://') || v.startsWith('https://');
+}

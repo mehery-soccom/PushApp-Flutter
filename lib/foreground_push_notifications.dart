@@ -1,21 +1,37 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:math' as math;
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import 'mesend_parsing.dart';
 import 'sdk_logging.dart';
+
+const MethodChannel _androidNativeChannel = MethodChannel('mehery_channel');
 
 typedef MeSendNotificationOpenHandler =
     void Function(Map<String, dynamic> payload);
 
 MeSendNotificationOpenHandler? _meSendNotificationOpenHandler;
 Map<String, dynamic>? _pendingNotificationOpen;
+
+String _stringifyNotificationUserInfoValue(dynamic value) {
+  if (value == null) return '';
+  if (value is String) return value;
+  if (value is num || value is bool) return value.toString();
+  try {
+    return jsonEncode(value);
+  } catch (_) {
+    return value.toString();
+  }
+}
 
 /// Internal hook used by the SDK core to consume opened-notification payloads.
 void setMeSendNotificationOpenHandler(MeSendNotificationOpenHandler? handler) {
@@ -60,6 +76,30 @@ Future<void> meSendOpenNotificationClickUrl(String url) async {
 }
 
 void _dispatchNotificationOpen(RemoteMessage message) {
+  if (_iosNotificationActionsEnabled && Platform.isIOS) {
+    // Read via toMap(): the getter only exists from firebase_messaging 16.4.0.
+    final actionId =
+        message.toMap()['actionIdentifier']?.toString().trim() ?? '';
+    if (actionId == _iosDismissActionIdentifier) {
+      return;
+    }
+    if (actionId.isNotEmpty && actionId != _iosDefaultActionIdentifier) {
+      final data = Map<String, dynamic>.from(message.data);
+      final action = meSendResolveIosNotificationAction(
+        data,
+        actionId,
+        category: message.category,
+      );
+      if (action != null) {
+        _dispatchIosNotificationAction(action, data);
+        return;
+      }
+      meherySenderLog(
+        'iOS CTA $actionId not found in payload or categories — handled as open',
+        tag: 'Push|cta',
+      );
+    }
+  }
   _dispatchOpenedPayload(
     Map<String, dynamic>.from(message.data),
     link: message.notification?.android?.link,
@@ -115,12 +155,19 @@ typedef MeSendNotificationActionHandler =
     void Function(MeSendPushAction action, Map<String, dynamic> data);
 
 MeSendNotificationActionHandler? _meSendNotificationActionHandler;
+({MeSendPushAction action, Map<String, dynamic> data})?
+    _pendingNotificationAction;
 
 /// Internal hook used by the SDK core to consume tray CTA button taps.
 void setMeSendNotificationActionHandler(
   MeSendNotificationActionHandler? handler,
 ) {
   _meSendNotificationActionHandler = handler;
+  final pending = _pendingNotificationAction;
+  if (handler != null && pending != null) {
+    _pendingNotificationAction = null;
+    handler(pending.action, pending.data);
+  }
 }
 
 /// A tray notification CTA button parsed from `title{n}` / `url{n}` /
@@ -145,6 +192,172 @@ class MeSendPushAction {
 
   /// URL opened when the button is tapped.
   final String? url;
+}
+
+/// An iOS notification category: the set of action buttons iOS shows for a
+/// push whose `aps.category` equals [id].
+class MeSendNotificationCategory {
+  const MeSendNotificationCategory(this.id, this.actions);
+
+  final String id;
+  final List<MeSendNotificationCategoryAction> actions;
+
+  Map<String, dynamic> toMap() => <String, dynamic>{
+        'id': id,
+        'actions': [for (final action in actions) action.toMap()],
+      };
+}
+
+/// One button in a [MeSendNotificationCategory].
+class MeSendNotificationCategoryAction {
+  const MeSendNotificationCategoryAction(this.id, this.title);
+
+  /// Sent back as the tapped action id; must match `action{n}` in the payload.
+  final String id;
+  final String title;
+
+  Map<String, dynamic> toMap() => <String, dynamic>{'id': id, 'title': title};
+}
+
+/// Button groups offered by the Mehery dashboard. Registered on iOS when
+/// [MeSendPushNotificationDisplay.ensureInitialized] is called with
+/// `iosNotificationActions: true`.
+/// iOS notification content extension category for multi-image carousel pushes.
+const String meSendIosCarouselNotificationCategory = 'CAROUSEL';
+
+const List<MeSendNotificationCategory> meSendDashboardNotificationCategories = [
+  MeSendNotificationCategory(meSendIosCarouselNotificationCategory, []),
+  MeSendNotificationCategory('PAY_NOW_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_PAY_NOW', 'Pay Now'),
+  ]),
+  MeSendNotificationCategory('COMPLETE_NOW_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_COMPLETE_NOW', 'Complete Now'),
+  ]),
+  MeSendNotificationCategory('CONFIRMATION_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_YES', 'Yes'),
+    MeSendNotificationCategoryAction('PUSHAPP_NO', 'No'),
+  ]),
+  MeSendNotificationCategory('RESPONSE_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_ACCEPT', 'Accept'),
+    MeSendNotificationCategoryAction('PUSHAPP_REJECT', 'Reject'),
+  ]),
+  MeSendNotificationCategory('SUBSCRIPTION_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_SUB', 'Subscribe'),
+    MeSendNotificationCategoryAction('PUSHAPP_UNSUB', 'Unsubscribe'),
+  ]),
+  MeSendNotificationCategory('TRANSACTION_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_BUY', 'Buy'),
+    MeSendNotificationCategoryAction('PUSHAPP_SELL', 'Sell'),
+  ]),
+  MeSendNotificationCategory('CONTENT_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_VIEW', 'View'),
+    MeSendNotificationCategoryAction('PUSHAPP_ADD', 'Add'),
+  ]),
+  MeSendNotificationCategory('CHECKOUT_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_CART', 'Cart'),
+    MeSendNotificationCategoryAction('PUSHAPP_PAY', 'Pay'),
+  ]),
+  MeSendNotificationCategory('FORM_ACTION_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_SAVE', 'Save'),
+    MeSendNotificationCategoryAction('PUSHAPP_SUBMIT', 'Submit'),
+  ]),
+  MeSendNotificationCategory('DESTRUCTIVE_ACTION_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_CANCEL', 'Cancel'),
+    MeSendNotificationCategoryAction('PUSHAPP_DELETE', 'Delete'),
+  ]),
+  MeSendNotificationCategory('CONTACT_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_CALL', 'Call'),
+    MeSendNotificationCategoryAction('PUSHAPP_EMAIL', 'Email'),
+  ]),
+  MeSendNotificationCategory('THREE_TRANSACTION_CATEGORY', [
+    MeSendNotificationCategoryAction('PUSHAPP_BUY', 'Buy'),
+    MeSendNotificationCategoryAction('PUSHAPP_SELL', 'Sell'),
+    MeSendNotificationCategoryAction('PUSHAPP_LATER', 'Later'),
+  ]),
+];
+
+const String _iosDefaultActionIdentifier =
+    'com.apple.UNNotificationDefaultActionIdentifier';
+const String _iosDismissActionIdentifier =
+    'com.apple.UNNotificationDismissActionIdentifier';
+const MethodChannel _iosNotificationsChannel =
+    MethodChannel('mehery_sender/ios_notifications');
+
+bool _iosNotificationActionsEnabled = false;
+
+/// Resolves the iOS button tapped as [actionId] to a [MeSendPushAction].
+///
+/// Payload `title{n}` / `action{n}` / `url{n}` win. Otherwise the button is
+/// looked up in [meSendDashboardNotificationCategories] (preferring
+/// [category]), taking its URL from `url{n}` by button position.
+MeSendPushAction? meSendResolveIosNotificationAction(
+  Map<String, dynamic> data,
+  String actionId, {
+  String? category,
+}) {
+  for (final action in MeSendDataPushPayload._parseActions(data)) {
+    if (action.slot == actionId || action.actionId == actionId) {
+      return action;
+    }
+  }
+
+  final requested = category?.trim() ?? '';
+  final ordered = [
+    ...meSendDashboardNotificationCategories.where((c) => c.id == requested),
+    ...meSendDashboardNotificationCategories.where((c) => c.id != requested),
+  ];
+  for (final candidate in ordered) {
+    final index = candidate.actions.indexWhere((a) => a.id == actionId);
+    if (index < 0) {
+      continue;
+    }
+    final slot = 'action${index + 1}';
+    final url = data['url${index + 1}']?.toString().trim() ?? '';
+    return MeSendPushAction(
+      slot: slot,
+      title: candidate.actions[index].title,
+      actionId: actionId,
+      url: url.isEmpty ? null : url,
+    );
+  }
+  return null;
+}
+
+void _dispatchIosNotificationAction(
+  MeSendPushAction action,
+  Map<String, dynamic> data,
+) {
+  meherySenderLog(
+    'iOS CTA tapped: ${action.slot} button_id=${action.actionId} '
+    '(${action.title}) → ${action.url}',
+    tag: 'Push|cta',
+  );
+  final handler = _meSendNotificationActionHandler;
+  if (handler == null) {
+    _pendingNotificationAction = (action: action, data: data);
+    return;
+  }
+  handler(action, data);
+}
+
+Future<void> _registerIosNotificationCategories() async {
+  try {
+    final count = await _iosNotificationsChannel
+        .invokeMethod<int>(
+          'registerNotificationCategories',
+          [for (final c in meSendDashboardNotificationCategories) c.toMap()],
+        )
+        .timeout(const Duration(seconds: 5));
+    meherySenderLog(
+      'iOS notification categories registered: $count',
+      tag: 'Push',
+    );
+  } catch (error) {
+    meherySenderLog(
+      'iOS notification categories not registered: $error',
+      tag: 'Push',
+    );
+  }
 }
 
 /// FlutterFire [FirebaseOptions] stored in the **current** isolate via
@@ -418,6 +631,10 @@ class MeSendPushNotificationDisplay {
   /// `FirebaseMessagingService` (otherwise testers see the same push twice).
   static bool skipAndroidTrayDisplay = false;
 
+  /// When `true`, iOS tray display is left to APNs + NSE + host `AppDelegate`
+  /// (same as mehery_admin). Dart does not schedule flutter_local_notifications.
+  static bool skipIosTrayDisplay = false;
+
   /// Attaches FCM foreground listeners.
   ///
   /// Called automatically by [ensureInitialized]. Host apps should **not** call
@@ -529,8 +746,19 @@ class MeSendPushNotificationDisplay {
   ///
   /// For the FCM **background** isolate, the SDK uses [ensureTrayDisplayReady]
   /// instead (no permission prompt, no FCM listener attachment).
-  static Future<void> ensureInitialized() async {
+  ///
+  /// Set [iosNotificationActions] to show dashboard CTA buttons on iOS: the SDK
+  /// registers [meSendDashboardNotificationCategories] and handles button taps
+  /// (CTA track + URL). Leave it `false` if the host app's `AppDelegate`
+  /// already registers categories and handles taps natively.
+  static Future<void> ensureInitialized({
+    bool iosNotificationActions = false,
+  }) async {
     await ensureTrayDisplayReady(background: false);
+    if (iosNotificationActions && Platform.isIOS) {
+      _iosNotificationActionsEnabled = true;
+      await _registerIosNotificationCategories();
+    }
     _attachFirebaseListenersOnce();
     _initialized = true;
   }
@@ -551,18 +779,26 @@ class MeSendPushNotificationDisplay {
     }
 
     if (!background && Platform.isIOS) {
+      // When skipIosTrayDisplay, native showCarouselPush supplies images; suppress
+      // bare FCM/APNs banners (no mutable-content on this app → no NSE attachments).
+      final presentAlert = !skipIosTrayDisplay;
       await FirebaseMessaging.instance
           .setForegroundNotificationPresentationOptions(
-        alert: true,
+        alert: presentAlert,
         badge: true,
         sound: true,
       );
     }
 
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const iosSettings = DarwinInitializationSettings();
+    final iosSettings = DarwinInitializationSettings(
+      notificationCategories: [
+        for (final c in meSendDashboardNotificationCategories)
+          DarwinNotificationCategory(c.id),
+      ],
+    );
     await _plugin.initialize(
-      settings: const InitializationSettings(
+      settings: InitializationSettings(
         android: androidSettings,
         iOS: iosSettings,
       ),
@@ -625,17 +861,134 @@ class MeSendPushNotificationDisplay {
       return;
     }
 
+    if (Platform.isIOS && skipIosTrayDisplay) {
+      final imageCount = meSendParseCarouselImageUrls(payload.rawData).length;
+      if (imageCount >= 1) {
+        meherySenderLog(
+          'iOS $source rich push ($imageCount image(s)) — native tray '
+          '(mehery_admin uses NSE+mutable-content; demo app uses native download)',
+          tag: 'Push|$source',
+        );
+        if (await _tryShowIosCarouselTray(payload, source)) {
+          return;
+        }
+      }
+      meherySenderLog(
+        'skip flutter tray on iOS $source — no downloadable images',
+        tag: 'Push|$source',
+      );
+      return;
+    }
+
     // Always post our expandable Big Text tray. The system compact shade
     // has no ▼ and hides the full body.
 
-    // iOS with a notification block is shown by the system in foreground.
+    if (Platform.isAndroid &&
+        await _tryShowAndroidCarouselTray(payload, source)) {
+      return;
+    }
+
     if (Platform.isIOS &&
-        source == 'foreground' &&
-        message.notification != null) {
+        source != 'foreground' &&
+        await _tryShowIosCarouselTray(payload, source)) {
       return;
     }
 
     await _showTrayNotification(message, payload, source);
+  }
+
+  static Future<bool> _tryShowIosCarouselTray(
+    MeSendDataPushPayload payload,
+    String source,
+  ) async {
+    final images = meSendParseCarouselImageUrls(payload.rawData);
+    if (images.isEmpty) {
+      meherySenderLog(
+        'iOS native carousel skipped — parsed 0 image(s), '
+        'keys=${payload.rawData.keys.toList()}',
+        tag: 'Push|$source',
+      );
+      return false;
+    }
+    try {
+      // Keep dashboard category (PAY_NOW_CATEGORY, etc.) like mehery_admin NSE — content
+      // extension Info.plist lists those categories for the expanded carousel.
+      final rawCategory = payload.category?.trim() ?? '';
+      final category = rawCategory.isNotEmpty &&
+              meSendDashboardNotificationCategories
+                  .any((c) => c.id == rawCategory)
+          ? rawCategory
+          : meSendIosCarouselNotificationCategory;
+      final userInfo = <String, dynamic>{
+        for (final entry in payload.rawData.entries)
+          entry.key: _stringifyNotificationUserInfoValue(entry.value),
+        'mesend_carousel_urls': images,
+        'images': images,
+      };
+      await _iosNotificationsChannel.invokeMethod<void>(
+        'showCarouselPush',
+        <String, dynamic>{
+          'title': payload.displayTitle,
+          'body': payload.displayBody,
+          'images': images,
+          'category': category,
+          'messageId': payload.id ?? payload.rawData['message_id']?.toString(),
+          'userInfo': userInfo,
+        },
+      );
+      meherySenderLog(
+        'native iOS carousel tray (${images.length} images): ${payload.displayTitle}',
+        tag: 'Push|$source',
+      );
+      return true;
+    } catch (error) {
+      meherySenderLog(
+        'native iOS carousel tray failed, falling back to standard tray: $error',
+        tag: 'Push|$source',
+      );
+      return false;
+    }
+  }
+
+  static Future<bool> _tryShowAndroidCarouselTray(
+    MeSendDataPushPayload payload,
+    String source,
+  ) async {
+    final images = meSendParseCarouselImageUrls(payload.rawData);
+    if (images.isEmpty) {
+      return false;
+    }
+    try {
+      await _ensureAndroidChannel(payload.androidChannelId, payload.category);
+      final data = <String, String>{
+        for (final entry in payload.rawData.entries)
+          entry.key: entry.value?.toString() ?? '',
+      };
+      final openUrl = meSendResolveNotificationOpenUrl(payload.rawData).trim();
+      await _androidNativeChannel.invokeMethod<void>(
+        'showCarouselPush',
+        <String, dynamic>{
+          'title': payload.displayTitle,
+          'body': payload.displayBody,
+          'clickToken': payload.clickToken,
+          'images': images,
+          if (openUrl.isNotEmpty) 'clickUrl': openUrl,
+          'channelId': payload.androidChannelId,
+          'data': data,
+        },
+      );
+      meherySenderLog(
+        'native carousel tray (${images.length} images): ${payload.displayTitle}',
+        tag: 'Push|$source',
+      );
+      return true;
+    } catch (error) {
+      meherySenderLog(
+        'native carousel tray failed, falling back to standard tray: $error',
+        tag: 'Push|$source',
+      );
+      return false;
+    }
   }
 
   static Future<void> _showTrayNotification(
@@ -656,26 +1009,42 @@ class MeSendPushNotificationDisplay {
     final notificationId = _notificationIdFor(message, payload);
     final androidImage = await _downloadAndroidImageBytes(payload);
 
+    final imageBitmap = androidImage == null
+        ? null
+        : ByteArrayAndroidBitmap(androidImage);
     final androidDetails = AndroidNotificationDetails(
       payload.androidChannelId,
       _channelName(payload.category),
       channelDescription: 'MeSend push notifications',
       importance: Importance.high,
       priority: Priority.high,
-      styleInformation: BigTextStyleInformation(
-        payload.displayBody,
-        contentTitle: payload.displayTitle,
-      ),
-      largeIcon: androidImage == null
-          ? null
-          : ByteArrayAndroidBitmap(androidImage),
+      styleInformation: imageBitmap == null
+          ? BigTextStyleInformation(
+              payload.displayBody,
+              contentTitle: payload.displayTitle,
+            )
+          : BigPictureStyleInformation(
+              imageBitmap,
+              contentTitle: payload.displayTitle,
+              summaryText: payload.displayBody,
+              hideExpandedLargeIcon: true,
+            ),
+      largeIcon: imageBitmap,
       actions: _buildAndroidActions(payload),
     );
-    const iosDetails = DarwinNotificationDetails(
-      presentAlert: true,
-      presentBadge: true,
-      presentSound: true,
-    );
+    final iosDetails = Platform.isIOS
+        ? await _buildIosNotificationDetails(payload)
+        : const DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: true,
+          );
+
+    final trayPayload = Map<String, dynamic>.from(payload.rawData);
+    final carouselUrls = meSendParseCarouselImageUrls(payload.rawData);
+    if (carouselUrls.length > 1) {
+      trayPayload['mesend_carousel_urls'] = carouselUrls;
+    }
 
     await _plugin.show(
       id: notificationId,
@@ -685,7 +1054,7 @@ class MeSendPushNotificationDisplay {
         android: androidDetails,
         iOS: iosDetails,
       ),
-      payload: payload.rawData.isEmpty ? null : jsonEncode(payload.rawData),
+      payload: trayPayload.isEmpty ? null : jsonEncode(trayPayload),
     );
 
     meherySenderLog(
@@ -720,7 +1089,12 @@ class MeSendPushNotificationDisplay {
   static void _onNotificationResponse(NotificationResponse response) {
     final actionId = response.actionId;
     if (actionId == null || actionId.isEmpty) {
-      _dispatchOpenedPayload(_decodeResponsePayload(response.payload));
+      final data = _decodeResponsePayload(response.payload);
+      _dispatchOpenedPayload(data);
+      final openUrl = meSendResolveNotificationOpenUrl(data).trim();
+      if (openUrl.isNotEmpty) {
+        unawaited(meSendOpenNotificationClickUrl(openUrl));
+      }
       return;
     }
 
@@ -766,6 +1140,83 @@ class MeSendPushNotificationDisplay {
       meherySenderLog('failed to decode CTA payload: $error', tag: 'Push|cta');
     }
     return <String, dynamic>{};
+  }
+
+  static Future<DarwinNotificationDetails> _buildIosNotificationDetails(
+    MeSendDataPushPayload payload,
+  ) async {
+    final carousel = meSendParseCarouselImageUrls(payload.rawData);
+    final attachments = await _downloadIosNotificationAttachments(payload);
+    final rawCategory = payload.category?.trim() ?? '';
+    final category = carousel.length > 1
+        ? meSendIosCarouselNotificationCategory
+        : (rawCategory.isNotEmpty ? rawCategory : null);
+    return DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+      attachments: attachments.isEmpty ? null : attachments,
+      categoryIdentifier:
+          category != null && category.isNotEmpty ? category : null,
+      threadIdentifier: 'mesend_push',
+    );
+  }
+
+  static Future<List<DarwinNotificationAttachment>>
+      _downloadIosNotificationAttachments(
+    MeSendDataPushPayload payload,
+  ) async {
+    final carousel = meSendParseCarouselImageUrls(payload.rawData);
+    final candidates = carousel.isNotEmpty
+        ? carousel
+        : <String>[
+            if (payload.imageUrl != null && payload.imageUrl!.trim().isNotEmpty)
+              payload.imageUrl!.trim(),
+          ];
+
+    // iOS shows one rich thumbnail; carousel slides use the content extension.
+    final attachCount = math.min(candidates.length, 3);
+    final attachments = <DarwinNotificationAttachment>[];
+    for (var index = 0; index < attachCount; index++) {
+      final url = candidates[index];
+      try {
+        final response = await http.get(Uri.parse(url));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          continue;
+        }
+        if (response.bodyBytes.isEmpty) {
+          continue;
+        }
+        final ext = _fileExtensionForImageUrl(url);
+        final file = File(
+          '${Directory.systemTemp.path}/mesend_push_${DateTime.now().millisecondsSinceEpoch}_$index$ext',
+        );
+        await file.writeAsBytes(response.bodyBytes, flush: true);
+        attachments.add(
+          DarwinNotificationAttachment(
+            file.path,
+            identifier: '$index',
+          ),
+        );
+      } catch (error) {
+        meherySenderLog('iOS image download failed: $error', tag: 'Push|image');
+      }
+    }
+    return attachments;
+  }
+
+  static String _fileExtensionForImageUrl(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    if (path.endsWith('.png')) {
+      return '.png';
+    }
+    if (path.endsWith('.webp')) {
+      return '.webp';
+    }
+    if (path.endsWith('.gif')) {
+      return '.gif';
+    }
+    return '.jpg';
   }
 
   static Future<Uint8List?> _downloadAndroidImageBytes(

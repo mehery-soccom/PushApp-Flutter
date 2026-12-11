@@ -220,6 +220,40 @@ platform :ios, '15.0'
 cd ios && pod install && cd ..
 ```
 
+### Notification action buttons (iOS)
+
+Dashboard CTA buttons (one, two, or three buttons, e.g. **Pay Now**, **Yes | No**, **Buy | Sell | Later**) need registered notification categories on iOS. Android needs no setup.
+
+Turn this on in `main.dart` (see [§2.3](#23-app-entry--libmaindart)):
+
+```dart
+await MeSendPushNotificationDisplay.ensureInitialized(
+  iosNotificationActions: true,
+);
+```
+
+The SDK then:
+
+- registers every dashboard button group ([`meSendDashboardNotificationCategories`](lib/foreground_push_notifications.dart)) on each launch. Categories your app registers itself are kept.
+- handles button taps: sends the `cta` push track (`ctaId` = button title, `button_id` = action id) and opens the button URL.
+
+Requirements:
+
+- `firebase_messaging` **16.4.0 or newer**. Older versions don't report which button was tapped, so taps are handled as a normal notification open.
+- No `AppDelegate.swift` code for categories or button taps.
+
+> **Already handling buttons natively?** If your `AppDelegate.swift` registers the dashboard categories and handles taps in `userNotificationCenter(_:didReceive:withCompletionHandler:)`, keep `iosNotificationActions` off (the default). Turning it on as well would track each tap and open its URL twice.
+
+The push payload the dashboard sends for a button:
+
+| Key | Example | Purpose |
+|-----|---------|---------|
+| `aps.category` | `PAY_NOW_CATEGORY` | Selects which buttons iOS shows |
+| `title1` … `title3` | `Pay Now` | Button title (Android shows buttons from these) |
+| `action1` … `action3` | `PUSHAPP_PAY_NOW` | Button id; must match the category's action id |
+| `url1` … `url3` | `https://example.com/pay` | Opened on tap |
+| `click_token` | — | Required for the `cta` push track |
+
 ### Optional: Live Activity & notification extensions
 
 Not required for push registration, foreground notifications, or in-app messages.
@@ -243,6 +277,7 @@ The [`example/ios/`](example/ios/) project includes all optional targets as refe
 ✓ Android Gradle + POST_NOTIFICATIONS permission
 ✓ ios/Runner/GoogleService-Info.plist
 ✓ iOS Push capability + entitlements + AppDelegate
+✓ iOS CTA buttons: ensureInitialized(iosNotificationActions: true)
 ✓ pod install
 ✓ (Optional) NSE / Live Activity — see IOSREADME.md
 ```
@@ -454,7 +489,9 @@ Future<void> main() async {
   FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  await MeSendPushNotificationDisplay.ensureInitialized();
+  await MeSendPushNotificationDisplay.ensureInitialized(
+    iosNotificationActions: true, // iOS CTA buttons — see §1.5
+  );
 
   runApp(const MyApp());
   unawaited(_setupPush());

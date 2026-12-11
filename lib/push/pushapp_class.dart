@@ -508,12 +508,10 @@ class Pushapp extends PushappBase with PushappCoreMixin, PushappInAppMixin {
       if (clickToken.isEmpty) {
         sdkPrint('PushApp: push CTA tap without click_token — not tracked');
       } else {
-        final buttonId = () {
-          final fromAction = (action.actionId ?? '').trim();
-          if (fromAction.isNotEmpty) return fromAction;
-          return meSendParseString(data[action.slot]).trim();
-        }();
+        // Pattern CTAs: ctaId and button_id are the button text.
+        // The URL is opened separately and is not the tracked id.
         final ctaId = action.title.trim();
+        final buttonId = ctaId;
         sdkPrint(
           'CTA track payload data: ctaId=$ctaId button_id=$buttonId '
           '(from ${action.slot})',

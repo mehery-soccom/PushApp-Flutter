@@ -23,9 +23,10 @@ object MeherySenderNativeBridge {
         token: String,
         event: String,
         ctaId: String? = null,
+        nativeTracked: Boolean = false,
     ) {
         emitBroadcast(context, token, event, ctaId)
-        invokeDartTrackFallback(context, token, event, ctaId)
+        invokeDartTrackFallback(context, token, event, ctaId, nativeTracked)
     }
 
     private fun emitBroadcast(
@@ -55,6 +56,7 @@ object MeherySenderNativeBridge {
         token: String,
         event: String,
         ctaId: String?,
+        nativeTracked: Boolean,
     ) {
         try {
             val engine = FlutterEngineCache.getInstance().get(context.packageName)
@@ -63,6 +65,7 @@ object MeherySenderNativeBridge {
                 val args = hashMapOf<String, Any?>(
                     EXTRA_TOKEN to token,
                     EXTRA_EVENT to event,
+                    "nativeTracked" to nativeTracked,
                 )
                 if (ctaId != null) {
                     args[EXTRA_CTA_ID] = ctaId
