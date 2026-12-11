@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-11
+
 ### Added
 
 - **Android carousel push tray** — multi-image FCM payloads (two or more image URLs in `images`, `carousel_images`, `image1`…, etc.) render a native tray notification with banner crop, **page dots**, auto-advance, and up to three CTA buttons. No host-app Kotlin or manifest changes: the plugin merges `CarouselNotificationReceiver` and the Dart FCM handler calls `showCarouselPush` on `mehery_channel`. Optional host `LiveActivityMessagingService` (README §1.4) uses the same parser.
@@ -390,7 +392,8 @@ First semver-aligned integration baseline for production hosts.
 
 ---
 
-[Unreleased]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.19...HEAD
+[Unreleased]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.20...HEAD
+[0.1.20]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/mehery-soccom/PushApp-Flutter/compare/v0.1.16...v0.1.17

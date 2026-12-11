@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'mehery_sender'
-  s.version          = '0.1.19'
+  s.version          = '0.1.20'
   s.summary          = 'Mehery PushApp Flutter SDK — iOS notification action buttons.'
   s.description      = <<-DESC
 Registers notification categories so dashboard CTA buttons appear on iOS pushes.
